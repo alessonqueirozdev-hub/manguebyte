@@ -191,6 +191,136 @@ pub mod ids {
     /// Delay time in beats at `master.tempo`; 0 uses `delay.time`.
     pub const DELAY_SYNC: &str = "delay.sync";
 
+    /// Formant filter switch.
+    pub const FORMANT_ON: &str = "formant.on";
+    /// The vowel, 0 (A), 1 (E), 2 (I), 3 (O), 4 (U); fractions morph from
+    /// one to the next.
+    pub const FORMANT_VOWEL: &str = "formant.vowel";
+    /// How far every formant is moved, semitones.
+    pub const FORMANT_SHIFT: &str = "formant.shift";
+    /// Gain of the filtered signal, decibels.
+    pub const FORMANT_GAIN: &str = "formant.gain";
+    /// Balance of the dry (0) and the filtered (1) signal.
+    pub const FORMANT_MIX: &str = "formant.mix";
+
+    /// Tape saturation switch.
+    pub const TAPE_ON: &str = "tape.on";
+    /// How hard the tape is driven, decibels.
+    pub const TAPE_DRIVE: &str = "tape.drive";
+    /// Depth of the wow, cents.
+    pub const TAPE_WOW: &str = "tape.wow";
+    /// Depth of the flutter, cents.
+    pub const TAPE_FLUTTER: &str = "tape.flutter";
+    /// Balance of the dry (0) and the taped (1) signal.
+    pub const TAPE_MIX: &str = "tape.mix";
+    /// How differently the two halves of the wave are bent, 0 to 0.5.
+    pub const TAPE_ASYMMETRY: &str = "tape.asymmetry";
+    /// How much the wow's rate and depth wander, 0 to 1.
+    pub const TAPE_DRIFT: &str = "tape.drift";
+    /// Rate of the wow, hertz.
+    pub const TAPE_WOW_RATE: &str = "tape.wow_rate";
+    /// Rate of the flutter, hertz.
+    pub const TAPE_FLUTTER_RATE: &str = "tape.flutter_rate";
+
+    /// Ring modulator switch.
+    pub const RINGMOD_ON: &str = "ringmod.on";
+    /// Frequency of the carrier, a cosine, hertz.
+    pub const RINGMOD_FREQUENCY: &str = "ringmod.frequency";
+    /// Balance of the dry (0) and the modulated (1) signal.
+    pub const RINGMOD_MIX: &str = "ringmod.mix";
+    /// How far ahead the right carrier is of the left, in cycles, 0 to 1.
+    pub const RINGMOD_SPREAD: &str = "ringmod.spread";
+
+    /// Frequency shifter switch.
+    pub const FREQSHIFT_ON: &str = "freqshift.on";
+    /// How far every partial is moved, hertz; negative moves down.
+    pub const FREQSHIFT_SHIFT: &str = "freqshift.shift";
+    /// How much of the output is shifted again, -0.95 to 0.95.
+    pub const FREQSHIFT_FEEDBACK: &str = "freqshift.feedback";
+    /// Balance of the dry (0) and the shifted (1) signal.
+    pub const FREQSHIFT_MIX: &str = "freqshift.mix";
+
+    /// Transient shaper switch.
+    pub const TRANSIENT_ON: &str = "transient.on";
+    /// Gain of the start of each note, decibels.
+    pub const TRANSIENT_ATTACK_GAIN: &str = "transient.attack_gain";
+    /// Gain of what follows the start, decibels.
+    pub const TRANSIENT_SUSTAIN_GAIN: &str = "transient.sustain_gain";
+    /// How long the start of a note counts as its attack, milliseconds.
+    pub const TRANSIENT_ATTACK_TIME: &str = "transient.attack_time";
+    /// How long a note's tail counts as its sustain, milliseconds.
+    pub const TRANSIENT_SUSTAIN_TIME: &str = "transient.sustain_time";
+
+    /// Three-band compressor switch.
+    pub const MULTIBAND_ON: &str = "multiband.on";
+    /// Low band threshold, dBFS.
+    pub const MULTIBAND_LOW_THRESHOLD: &str = "multiband.low_threshold";
+    /// Middle band threshold, dBFS.
+    pub const MULTIBAND_MID_THRESHOLD: &str = "multiband.mid_threshold";
+    /// High band threshold, dBFS.
+    pub const MULTIBAND_HIGH_THRESHOLD: &str = "multiband.high_threshold";
+    /// Low band ratio, 1 to 20.
+    pub const MULTIBAND_LOW_RATIO: &str = "multiband.low_ratio";
+    /// Middle band ratio, 1 to 20.
+    pub const MULTIBAND_MID_RATIO: &str = "multiband.mid_ratio";
+    /// High band ratio, 1 to 20.
+    pub const MULTIBAND_HIGH_RATIO: &str = "multiband.high_ratio";
+    /// Low band make-up gain, decibels.
+    pub const MULTIBAND_LOW_MAKEUP: &str = "multiband.low_makeup";
+    /// Middle band make-up gain, decibels.
+    pub const MULTIBAND_MID_MAKEUP: &str = "multiband.mid_makeup";
+    /// High band make-up gain, decibels.
+    pub const MULTIBAND_HIGH_MAKEUP: &str = "multiband.high_makeup";
+    /// Low band attack, milliseconds.
+    pub const MULTIBAND_LOW_ATTACK: &str = "multiband.low_attack";
+    /// Middle band attack, milliseconds.
+    pub const MULTIBAND_MID_ATTACK: &str = "multiband.mid_attack";
+    /// High band attack, milliseconds.
+    pub const MULTIBAND_HIGH_ATTACK: &str = "multiband.high_attack";
+    /// Low band release, milliseconds.
+    pub const MULTIBAND_LOW_RELEASE: &str = "multiband.low_release";
+    /// Middle band release, milliseconds.
+    pub const MULTIBAND_MID_RELEASE: &str = "multiband.mid_release";
+    /// High band release, milliseconds.
+    pub const MULTIBAND_HIGH_RELEASE: &str = "multiband.high_release";
+    /// Knee width of all three bands, decibels.
+    pub const MULTIBAND_KNEE: &str = "multiband.knee";
+    /// Where the low band meets the middle one, hertz.
+    pub const MULTIBAND_LOW_FREQ: &str = "multiband.low_freq";
+    /// Where the middle band meets the high one, hertz.
+    pub const MULTIBAND_HIGH_FREQ: &str = "multiband.high_freq";
+
+    /// Stereo widener switch.
+    pub const WIDENER_ON: &str = "widener.on";
+    /// Width of the stereo image: 0 mono, 1 as it is, 2 twice the side.
+    pub const WIDENER_WIDTH: &str = "widener.width";
+    /// Bass mono, 0 (off, the default) or 1.
+    pub const WIDENER_BASS_MONO: &str = "widener.bass_mono";
+    /// Below this the image is mono while `widener.bass_mono` is on, hertz.
+    pub const WIDENER_BASS_FREQ: &str = "widener.bass_freq";
+
+    /// Granular delay switch. Switched off it fades out over 10 ms, and the
+    /// grains do not ring on.
+    pub const GRANULAR_ON: &str = "granular.on";
+    /// How far behind the input the grains start reading, seconds.
+    pub const GRANULAR_POSITION: &str = "granular.position";
+    /// Length of each grain, milliseconds.
+    pub const GRANULAR_SIZE: &str = "granular.size";
+    /// Grains started per second.
+    pub const GRANULAR_DENSITY: &str = "granular.density";
+    /// Pitch of every grain, semitones.
+    pub const GRANULAR_PITCH: &str = "granular.pitch";
+    /// Balance of the dry (0) and the cloud (1).
+    pub const GRANULAR_MIX: &str = "granular.mix";
+    /// How much of the cloud is written back, -0.95 to 0.95.
+    pub const GRANULAR_FEEDBACK: &str = "granular.feedback";
+    /// The most a grain's start is moved further back at random, seconds.
+    pub const GRANULAR_SPRAY: &str = "granular.spray";
+    /// The most a grain's pitch is moved at random either way, semitones.
+    pub const GRANULAR_PITCH_SPRAY: &str = "granular.pitch_spray";
+    /// How far either side of the centre grains are placed at random, 0 to 1.
+    pub const GRANULAR_SPREAD: &str = "granular.spread";
+
     /// The tempo synced effects follow, beats per minute.
     pub const MASTER_TEMPO: &str = "master.tempo";
     /// The beat the engine is at on the frame this is set: synced
@@ -537,7 +667,7 @@ pub mod ids {
     /// kick bass's and the acid bass's, then the sampler's normalisation,
     /// then the drum kit's, the polyphonic synthesiser's, the mallets', the
     /// bowed strings', the winds' and the choir's.
-    pub const ALL: [&str; 191] = [
+    pub const ALL: [&str; 251] = [
         LOWPASS_CUTOFF,
         LOWPASS_RESONANCE,
         REVERB_MIX,
@@ -638,6 +768,66 @@ pub mod ids {
         DELAY_DAMPING,
         DELAY_PINGPONG,
         DELAY_SYNC,
+        FORMANT_ON,
+        FORMANT_VOWEL,
+        FORMANT_SHIFT,
+        FORMANT_GAIN,
+        FORMANT_MIX,
+        TAPE_ON,
+        TAPE_DRIVE,
+        TAPE_WOW,
+        TAPE_FLUTTER,
+        TAPE_MIX,
+        TAPE_ASYMMETRY,
+        TAPE_DRIFT,
+        TAPE_WOW_RATE,
+        TAPE_FLUTTER_RATE,
+        RINGMOD_ON,
+        RINGMOD_FREQUENCY,
+        RINGMOD_MIX,
+        RINGMOD_SPREAD,
+        FREQSHIFT_ON,
+        FREQSHIFT_SHIFT,
+        FREQSHIFT_FEEDBACK,
+        FREQSHIFT_MIX,
+        TRANSIENT_ON,
+        TRANSIENT_ATTACK_GAIN,
+        TRANSIENT_SUSTAIN_GAIN,
+        TRANSIENT_ATTACK_TIME,
+        TRANSIENT_SUSTAIN_TIME,
+        MULTIBAND_ON,
+        MULTIBAND_LOW_THRESHOLD,
+        MULTIBAND_MID_THRESHOLD,
+        MULTIBAND_HIGH_THRESHOLD,
+        MULTIBAND_LOW_RATIO,
+        MULTIBAND_MID_RATIO,
+        MULTIBAND_HIGH_RATIO,
+        MULTIBAND_LOW_MAKEUP,
+        MULTIBAND_MID_MAKEUP,
+        MULTIBAND_HIGH_MAKEUP,
+        MULTIBAND_LOW_ATTACK,
+        MULTIBAND_MID_ATTACK,
+        MULTIBAND_HIGH_ATTACK,
+        MULTIBAND_LOW_RELEASE,
+        MULTIBAND_MID_RELEASE,
+        MULTIBAND_HIGH_RELEASE,
+        MULTIBAND_KNEE,
+        MULTIBAND_LOW_FREQ,
+        MULTIBAND_HIGH_FREQ,
+        WIDENER_ON,
+        WIDENER_WIDTH,
+        WIDENER_BASS_MONO,
+        WIDENER_BASS_FREQ,
+        GRANULAR_ON,
+        GRANULAR_POSITION,
+        GRANULAR_SIZE,
+        GRANULAR_DENSITY,
+        GRANULAR_PITCH,
+        GRANULAR_MIX,
+        GRANULAR_FEEDBACK,
+        GRANULAR_SPRAY,
+        GRANULAR_PITCH_SPRAY,
+        GRANULAR_SPREAD,
         PLUCKED_PRESET,
         PLUCKED_DECAY,
         PLUCKED_BRIGHTNESS,
@@ -851,6 +1041,66 @@ param_ids!(
     DELAY_DAMPING,
     DELAY_PINGPONG,
     DELAY_SYNC,
+    FORMANT_ON,
+    FORMANT_VOWEL,
+    FORMANT_SHIFT,
+    FORMANT_GAIN,
+    FORMANT_MIX,
+    TAPE_ON,
+    TAPE_DRIVE,
+    TAPE_WOW,
+    TAPE_FLUTTER,
+    TAPE_MIX,
+    TAPE_ASYMMETRY,
+    TAPE_DRIFT,
+    TAPE_WOW_RATE,
+    TAPE_FLUTTER_RATE,
+    RINGMOD_ON,
+    RINGMOD_FREQUENCY,
+    RINGMOD_MIX,
+    RINGMOD_SPREAD,
+    FREQSHIFT_ON,
+    FREQSHIFT_SHIFT,
+    FREQSHIFT_FEEDBACK,
+    FREQSHIFT_MIX,
+    TRANSIENT_ON,
+    TRANSIENT_ATTACK_GAIN,
+    TRANSIENT_SUSTAIN_GAIN,
+    TRANSIENT_ATTACK_TIME,
+    TRANSIENT_SUSTAIN_TIME,
+    MULTIBAND_ON,
+    MULTIBAND_LOW_THRESHOLD,
+    MULTIBAND_MID_THRESHOLD,
+    MULTIBAND_HIGH_THRESHOLD,
+    MULTIBAND_LOW_RATIO,
+    MULTIBAND_MID_RATIO,
+    MULTIBAND_HIGH_RATIO,
+    MULTIBAND_LOW_MAKEUP,
+    MULTIBAND_MID_MAKEUP,
+    MULTIBAND_HIGH_MAKEUP,
+    MULTIBAND_LOW_ATTACK,
+    MULTIBAND_MID_ATTACK,
+    MULTIBAND_HIGH_ATTACK,
+    MULTIBAND_LOW_RELEASE,
+    MULTIBAND_MID_RELEASE,
+    MULTIBAND_HIGH_RELEASE,
+    MULTIBAND_KNEE,
+    MULTIBAND_LOW_FREQ,
+    MULTIBAND_HIGH_FREQ,
+    WIDENER_ON,
+    WIDENER_WIDTH,
+    WIDENER_BASS_MONO,
+    WIDENER_BASS_FREQ,
+    GRANULAR_ON,
+    GRANULAR_POSITION,
+    GRANULAR_SIZE,
+    GRANULAR_DENSITY,
+    GRANULAR_PITCH,
+    GRANULAR_MIX,
+    GRANULAR_FEEDBACK,
+    GRANULAR_SPRAY,
+    GRANULAR_PITCH_SPRAY,
+    GRANULAR_SPREAD,
     MASTER_TEMPO,
     MASTER_BEAT,
     MASTER_GAIN,
@@ -992,6 +1242,42 @@ fn beats(id: &str, name: &str) -> FloatParam {
     FloatParam::new(id, name, FloatRange::linear(0.0, 16.0), 0.0)
         .with_unit("beats")
         .with_precision(3)
+}
+
+/// A shift in semitones either way, from 0.
+fn semitones(id: &str, name: &str, most: f32) -> FloatParam {
+    FloatParam::new(id, name, FloatRange::linear(-most, most), 0.0)
+        .with_unit("st")
+        .with_precision(2)
+        .with_smoothing(LEVEL_SMOOTHING)
+}
+
+/// The depth of a tape's wandering pitch, in cents: the effect glides it
+/// over 200 ms.
+fn cents_depth(id: &str, name: &str, max: f32, default: f32) -> FloatParam {
+    FloatParam::new(id, name, FloatRange::linear(0.0, max), default)
+        .with_unit("cents")
+        .with_precision(2)
+        .with_smoothing(Smoothing::Linear(200.0))
+}
+
+/// A feedback that may be negative.
+fn feedback(id: &str, name: &str, default: f32) -> FloatParam {
+    FloatParam::new(id, name, FloatRange::linear(-0.95, 0.95), default)
+        .with_precision(2)
+        .with_smoothing(LEVEL_SMOOTHING)
+}
+
+/// A band's threshold, as the compressor's.
+fn threshold(id: &str, name: &str) -> FloatParam {
+    FloatParam::new(id, name, FloatRange::linear(-60.0, 0.0), -18.0)
+        .with_unit("dB")
+        .with_precision(1)
+}
+
+/// A band's ratio, as the compressor's.
+fn ratio_param(id: &str, name: &str) -> FloatParam {
+    FloatParam::new(id, name, FloatRange::logarithmic(1.0, 20.0), 4.0).with_precision(1)
 }
 
 /// An effect's switch.
@@ -2190,6 +2476,90 @@ pub(crate) struct DelayParams {
     pub(crate) sync: FloatParam,
 }
 
+pub(crate) struct FormantParams {
+    pub(crate) on: BoolParam,
+    pub(crate) vowel: FloatParam,
+    pub(crate) shift: FloatParam,
+    pub(crate) gain: FloatParam,
+    pub(crate) mix: FloatParam,
+}
+
+pub(crate) struct TapeParams {
+    pub(crate) on: BoolParam,
+    pub(crate) drive: FloatParam,
+    pub(crate) wow: FloatParam,
+    pub(crate) flutter: FloatParam,
+    pub(crate) mix: FloatParam,
+    pub(crate) asymmetry: FloatParam,
+    pub(crate) drift: FloatParam,
+    pub(crate) wow_rate: FloatParam,
+    pub(crate) flutter_rate: FloatParam,
+}
+
+pub(crate) struct RingmodParams {
+    pub(crate) on: BoolParam,
+    pub(crate) frequency: FloatParam,
+    pub(crate) mix: FloatParam,
+    pub(crate) spread: FloatParam,
+}
+
+pub(crate) struct FreqshiftParams {
+    pub(crate) on: BoolParam,
+    pub(crate) shift: FloatParam,
+    pub(crate) feedback: FloatParam,
+    pub(crate) mix: FloatParam,
+}
+
+pub(crate) struct TransientParams {
+    pub(crate) on: BoolParam,
+    pub(crate) attack_gain: FloatParam,
+    pub(crate) sustain_gain: FloatParam,
+    pub(crate) attack_time: FloatParam,
+    pub(crate) sustain_time: FloatParam,
+}
+
+pub(crate) struct MultibandParams {
+    pub(crate) on: BoolParam,
+    pub(crate) low_threshold: FloatParam,
+    pub(crate) mid_threshold: FloatParam,
+    pub(crate) high_threshold: FloatParam,
+    pub(crate) low_ratio: FloatParam,
+    pub(crate) mid_ratio: FloatParam,
+    pub(crate) high_ratio: FloatParam,
+    pub(crate) low_makeup: FloatParam,
+    pub(crate) mid_makeup: FloatParam,
+    pub(crate) high_makeup: FloatParam,
+    pub(crate) low_attack: FloatParam,
+    pub(crate) mid_attack: FloatParam,
+    pub(crate) high_attack: FloatParam,
+    pub(crate) low_release: FloatParam,
+    pub(crate) mid_release: FloatParam,
+    pub(crate) high_release: FloatParam,
+    pub(crate) knee: FloatParam,
+    pub(crate) low_freq: FloatParam,
+    pub(crate) high_freq: FloatParam,
+}
+
+pub(crate) struct WidenerParams {
+    pub(crate) on: BoolParam,
+    pub(crate) width: FloatParam,
+    pub(crate) bass_mono: BoolParam,
+    pub(crate) bass_freq: FloatParam,
+}
+
+pub(crate) struct GranularParams {
+    pub(crate) on: BoolParam,
+    pub(crate) position: FloatParam,
+    pub(crate) size: FloatParam,
+    pub(crate) density: FloatParam,
+    pub(crate) pitch: FloatParam,
+    pub(crate) mix: FloatParam,
+    pub(crate) feedback: FloatParam,
+    pub(crate) spray: FloatParam,
+    pub(crate) pitch_spray: FloatParam,
+    pub(crate) spread: FloatParam,
+}
+
 /// The parameters of every stage a part's chain can have, kept whether
 /// the stage is in the chain or not, then gain, pan and the send.
 pub(crate) struct ChainParams {
@@ -2206,6 +2576,14 @@ pub(crate) struct ChainParams {
     pub(crate) tremolo: ModulatorParams,
     pub(crate) autopan: ModulatorParams,
     pub(crate) delay: DelayParams,
+    pub(crate) formant: FormantParams,
+    pub(crate) tape: TapeParams,
+    pub(crate) ringmod: RingmodParams,
+    pub(crate) freqshift: FreqshiftParams,
+    pub(crate) transient: TransientParams,
+    pub(crate) multiband: MultibandParams,
+    pub(crate) widener: WidenerParams,
+    pub(crate) granular: GranularParams,
     pub(crate) gain: FloatParam,
     pub(crate) pan: FloatParam,
     pub(crate) send: FloatParam,
@@ -2483,6 +2861,191 @@ impl ChainParams {
                 pingpong: amount(ids::DELAY_PINGPONG, "Ping-pong", 0.0),
                 sync: beats(ids::DELAY_SYNC, "Delay sync").with_smoothing(LEVEL_SMOOTHING),
             },
+            formant: FormantParams {
+                on: switch(ids::FORMANT_ON, "Formant filter", false),
+                vowel: FloatParam::new(
+                    ids::FORMANT_VOWEL,
+                    "Vowel",
+                    FloatRange::linear(0.0, 4.0),
+                    0.0,
+                )
+                .with_precision(2)
+                .with_smoothing(LEVEL_SMOOTHING),
+                shift: semitones(ids::FORMANT_SHIFT, "Formant shift", 12.0),
+                gain: decibels(ids::FORMANT_GAIN, "Formant gain", -24.0, 24.0, 0.0),
+                mix: amount(ids::FORMANT_MIX, "Formant mix", 1.0),
+            },
+            tape: TapeParams {
+                on: switch(ids::TAPE_ON, "Tape", false),
+                drive: decibels(ids::TAPE_DRIVE, "Tape drive", 0.0, 30.0, 6.0),
+                wow: cents_depth(ids::TAPE_WOW, "Wow", 30.0, 3.0),
+                flutter: cents_depth(ids::TAPE_FLUTTER, "Flutter", 10.0, 1.0),
+                mix: amount(ids::TAPE_MIX, "Tape mix", 1.0),
+                asymmetry: FloatParam::new(
+                    ids::TAPE_ASYMMETRY,
+                    "Asymmetry",
+                    FloatRange::linear(0.0, 0.5),
+                    0.15,
+                )
+                .with_precision(2)
+                .with_smoothing(LEVEL_SMOOTHING),
+                drift: amount(ids::TAPE_DRIFT, "Drift", 0.5),
+                wow_rate: rate(ids::TAPE_WOW_RATE, "Wow rate", 0.5, 4.0, 0.8),
+                flutter_rate: rate(ids::TAPE_FLUTTER_RATE, "Flutter rate", 2.0, 25.0, 7.0),
+            },
+            ringmod: RingmodParams {
+                on: switch(ids::RINGMOD_ON, "Ring modulator", false),
+                frequency: hertz(
+                    ids::RINGMOD_FREQUENCY,
+                    "Carrier frequency",
+                    1.0,
+                    20_000.0,
+                    440.0,
+                ),
+                mix: amount(ids::RINGMOD_MIX, "Ring mix", 1.0),
+                spread: amount(ids::RINGMOD_SPREAD, "Ring spread", 0.0),
+            },
+            freqshift: FreqshiftParams {
+                on: switch(ids::FREQSHIFT_ON, "Frequency shifter", false),
+                shift: FloatParam::new(
+                    ids::FREQSHIFT_SHIFT,
+                    "Frequency shift",
+                    FloatRange::linear(-5_000.0, 5_000.0),
+                    10.0,
+                )
+                .with_unit("Hz")
+                .with_precision(1)
+                .with_smoothing(LEVEL_SMOOTHING),
+                feedback: feedback(ids::FREQSHIFT_FEEDBACK, "Shift feedback", 0.0),
+                mix: amount(ids::FREQSHIFT_MIX, "Shift mix", 1.0),
+            },
+            transient: TransientParams {
+                on: switch(ids::TRANSIENT_ON, "Transient shaper", false),
+                attack_gain: decibels(ids::TRANSIENT_ATTACK_GAIN, "Attack gain", -24.0, 24.0, 6.0),
+                sustain_gain: decibels(
+                    ids::TRANSIENT_SUSTAIN_GAIN,
+                    "Sustain gain",
+                    -24.0,
+                    24.0,
+                    0.0,
+                ),
+                attack_time: milliseconds(
+                    ids::TRANSIENT_ATTACK_TIME,
+                    "Attack time",
+                    2.0,
+                    200.0,
+                    20.0,
+                ),
+                sustain_time: milliseconds(
+                    ids::TRANSIENT_SUSTAIN_TIME,
+                    "Sustain time",
+                    60.0,
+                    3_000.0,
+                    400.0,
+                ),
+            },
+            multiband: MultibandParams {
+                on: switch(ids::MULTIBAND_ON, "Multiband", false),
+                low_threshold: threshold(ids::MULTIBAND_LOW_THRESHOLD, "Low threshold"),
+                mid_threshold: threshold(ids::MULTIBAND_MID_THRESHOLD, "Mid threshold"),
+                high_threshold: threshold(ids::MULTIBAND_HIGH_THRESHOLD, "High threshold"),
+                low_ratio: ratio_param(ids::MULTIBAND_LOW_RATIO, "Low ratio"),
+                mid_ratio: ratio_param(ids::MULTIBAND_MID_RATIO, "Mid ratio"),
+                high_ratio: ratio_param(ids::MULTIBAND_HIGH_RATIO, "High ratio"),
+                low_makeup: decibels(ids::MULTIBAND_LOW_MAKEUP, "Low make-up", 0.0, 24.0, 0.0),
+                mid_makeup: decibels(ids::MULTIBAND_MID_MAKEUP, "Mid make-up", 0.0, 24.0, 0.0),
+                high_makeup: decibels(ids::MULTIBAND_HIGH_MAKEUP, "High make-up", 0.0, 24.0, 0.0),
+                low_attack: milliseconds(ids::MULTIBAND_LOW_ATTACK, "Low attack", 0.1, 200.0, 10.0),
+                mid_attack: milliseconds(ids::MULTIBAND_MID_ATTACK, "Mid attack", 0.1, 200.0, 10.0),
+                high_attack: milliseconds(
+                    ids::MULTIBAND_HIGH_ATTACK,
+                    "High attack",
+                    0.1,
+                    200.0,
+                    10.0,
+                ),
+                low_release: milliseconds(
+                    ids::MULTIBAND_LOW_RELEASE,
+                    "Low release",
+                    5.0,
+                    2_000.0,
+                    120.0,
+                ),
+                mid_release: milliseconds(
+                    ids::MULTIBAND_MID_RELEASE,
+                    "Mid release",
+                    5.0,
+                    2_000.0,
+                    120.0,
+                ),
+                high_release: milliseconds(
+                    ids::MULTIBAND_HIGH_RELEASE,
+                    "High release",
+                    5.0,
+                    2_000.0,
+                    120.0,
+                ),
+                knee: FloatParam::new(
+                    ids::MULTIBAND_KNEE,
+                    "Multiband knee",
+                    FloatRange::linear(0.0, 24.0),
+                    6.0,
+                )
+                .with_unit("dB")
+                .with_precision(1),
+                low_freq: hertz(
+                    ids::MULTIBAND_LOW_FREQ,
+                    "Low crossover",
+                    40.0,
+                    1_000.0,
+                    200.0,
+                ),
+                high_freq: hertz(
+                    ids::MULTIBAND_HIGH_FREQ,
+                    "High crossover",
+                    1_000.0,
+                    16_000.0,
+                    2_000.0,
+                ),
+            },
+            widener: WidenerParams {
+                on: switch(ids::WIDENER_ON, "Widener", false),
+                width: FloatParam::new(
+                    ids::WIDENER_WIDTH,
+                    "Width",
+                    FloatRange::linear(0.0, 2.0),
+                    1.5,
+                )
+                .with_precision(2)
+                .with_smoothing(LEVEL_SMOOTHING),
+                bass_mono: switch(ids::WIDENER_BASS_MONO, "Bass mono", false),
+                bass_freq: hertz(
+                    ids::WIDENER_BASS_FREQ,
+                    "Bass mono frequency",
+                    20.0,
+                    1_000.0,
+                    120.0,
+                ),
+            },
+            granular: GranularParams {
+                on: switch(ids::GRANULAR_ON, "Granular", false),
+                position: seconds(ids::GRANULAR_POSITION, "Grain position", 0.0, 1.0, 0.25),
+                size: milliseconds(ids::GRANULAR_SIZE, "Grain size", 5.0, 500.0, 60.0),
+                density: rate(ids::GRANULAR_DENSITY, "Grain density", 0.5, 200.0, 30.0),
+                pitch: semitones(ids::GRANULAR_PITCH, "Grain pitch", 24.0),
+                mix: amount(ids::GRANULAR_MIX, "Granular mix", 0.5),
+                feedback: feedback(ids::GRANULAR_FEEDBACK, "Grain feedback", 0.0),
+                spray: seconds(ids::GRANULAR_SPRAY, "Grain spray", 0.0, 0.5, 0.05),
+                pitch_spray: FloatParam::new(
+                    ids::GRANULAR_PITCH_SPRAY,
+                    "Pitch spray",
+                    FloatRange::linear(0.0, 24.0),
+                    0.0,
+                )
+                .with_unit("st")
+                .with_precision(2),
+                spread: amount(ids::GRANULAR_SPREAD, "Grain spread", 0.5),
+            },
             gain: FloatParam::new(
                 ids::GAIN,
                 "Gain",
@@ -2515,6 +3078,14 @@ impl ChainParams {
             Effect::Tremolo => &self.tremolo.on,
             Effect::Autopan => &self.autopan.on,
             Effect::Delay => &self.delay.on,
+            Effect::Formant => &self.formant.on,
+            Effect::Tape => &self.tape.on,
+            Effect::Ringmod => &self.ringmod.on,
+            Effect::Freqshift => &self.freqshift.on,
+            Effect::Transient => &self.transient.on,
+            Effect::Multiband => &self.multiband.on,
+            Effect::Widener => &self.widener.on,
+            Effect::Granular => &self.granular.on,
             Effect::Glue | Effect::Limiter => return None,
         })
     }
@@ -2632,6 +3203,90 @@ impl ChainParams {
                 visitor(&p.damping);
                 visitor(&p.pingpong);
                 visitor(&p.sync);
+            }
+            Effect::Formant => {
+                let p = &self.formant;
+                visitor(&p.on);
+                visitor(&p.vowel);
+                visitor(&p.shift);
+                visitor(&p.gain);
+                visitor(&p.mix);
+            }
+            Effect::Tape => {
+                let p = &self.tape;
+                visitor(&p.on);
+                visitor(&p.drive);
+                visitor(&p.wow);
+                visitor(&p.flutter);
+                visitor(&p.mix);
+                visitor(&p.asymmetry);
+                visitor(&p.drift);
+                visitor(&p.wow_rate);
+                visitor(&p.flutter_rate);
+            }
+            Effect::Ringmod => {
+                let p = &self.ringmod;
+                visitor(&p.on);
+                visitor(&p.frequency);
+                visitor(&p.mix);
+                visitor(&p.spread);
+            }
+            Effect::Freqshift => {
+                let p = &self.freqshift;
+                visitor(&p.on);
+                visitor(&p.shift);
+                visitor(&p.feedback);
+                visitor(&p.mix);
+            }
+            Effect::Transient => {
+                let p = &self.transient;
+                visitor(&p.on);
+                visitor(&p.attack_gain);
+                visitor(&p.sustain_gain);
+                visitor(&p.attack_time);
+                visitor(&p.sustain_time);
+            }
+            Effect::Multiband => {
+                let p = &self.multiband;
+                visitor(&p.on);
+                visitor(&p.low_threshold);
+                visitor(&p.mid_threshold);
+                visitor(&p.high_threshold);
+                visitor(&p.low_ratio);
+                visitor(&p.mid_ratio);
+                visitor(&p.high_ratio);
+                visitor(&p.low_makeup);
+                visitor(&p.mid_makeup);
+                visitor(&p.high_makeup);
+                visitor(&p.low_attack);
+                visitor(&p.mid_attack);
+                visitor(&p.high_attack);
+                visitor(&p.low_release);
+                visitor(&p.mid_release);
+                visitor(&p.high_release);
+                visitor(&p.knee);
+                visitor(&p.low_freq);
+                visitor(&p.high_freq);
+            }
+            Effect::Widener => {
+                let p = &self.widener;
+                visitor(&p.on);
+                visitor(&p.width);
+                visitor(&p.bass_mono);
+                visitor(&p.bass_freq);
+            }
+            Effect::Granular => {
+                let p = &self.granular;
+                visitor(&p.on);
+                visitor(&p.position);
+                visitor(&p.size);
+                visitor(&p.density);
+                visitor(&p.pitch);
+                visitor(&p.mix);
+                visitor(&p.feedback);
+                visitor(&p.spray);
+                visitor(&p.pitch_spray);
+                visitor(&p.spread);
             }
             Effect::Glue | Effect::Limiter => {}
         }
@@ -2987,6 +3642,39 @@ pub(crate) fn part_effect_of(id: ParamId) -> Option<Effect> {
         AUTOPAN_ON | AUTOPAN_RATE | AUTOPAN_DEPTH | AUTOPAN_SHAPE | AUTOPAN_SYNC => Effect::Autopan,
         DELAY_ON | DELAY_TIME | DELAY_FEEDBACK | DELAY_MIX | DELAY_DAMPING | DELAY_PINGPONG
         | DELAY_SYNC => Effect::Delay,
+        FORMANT_ON | FORMANT_VOWEL | FORMANT_SHIFT | FORMANT_GAIN | FORMANT_MIX => Effect::Formant,
+        TAPE_ON | TAPE_DRIVE | TAPE_WOW | TAPE_FLUTTER | TAPE_MIX | TAPE_ASYMMETRY | TAPE_DRIFT
+        | TAPE_WOW_RATE | TAPE_FLUTTER_RATE => Effect::Tape,
+        RINGMOD_ON | RINGMOD_FREQUENCY | RINGMOD_MIX | RINGMOD_SPREAD => Effect::Ringmod,
+        FREQSHIFT_ON | FREQSHIFT_SHIFT | FREQSHIFT_FEEDBACK | FREQSHIFT_MIX => Effect::Freqshift,
+        TRANSIENT_ON
+        | TRANSIENT_ATTACK_GAIN
+        | TRANSIENT_SUSTAIN_GAIN
+        | TRANSIENT_ATTACK_TIME
+        | TRANSIENT_SUSTAIN_TIME => Effect::Transient,
+        MULTIBAND_ON
+        | MULTIBAND_LOW_THRESHOLD
+        | MULTIBAND_MID_THRESHOLD
+        | MULTIBAND_HIGH_THRESHOLD
+        | MULTIBAND_LOW_RATIO
+        | MULTIBAND_MID_RATIO
+        | MULTIBAND_HIGH_RATIO
+        | MULTIBAND_LOW_MAKEUP
+        | MULTIBAND_MID_MAKEUP
+        | MULTIBAND_HIGH_MAKEUP
+        | MULTIBAND_LOW_ATTACK
+        | MULTIBAND_MID_ATTACK
+        | MULTIBAND_HIGH_ATTACK
+        | MULTIBAND_LOW_RELEASE
+        | MULTIBAND_MID_RELEASE
+        | MULTIBAND_HIGH_RELEASE
+        | MULTIBAND_KNEE
+        | MULTIBAND_LOW_FREQ
+        | MULTIBAND_HIGH_FREQ => Effect::Multiband,
+        WIDENER_ON | WIDENER_WIDTH | WIDENER_BASS_MONO | WIDENER_BASS_FREQ => Effect::Widener,
+        GRANULAR_ON | GRANULAR_POSITION | GRANULAR_SIZE | GRANULAR_DENSITY | GRANULAR_PITCH
+        | GRANULAR_MIX | GRANULAR_FEEDBACK | GRANULAR_SPRAY | GRANULAR_PITCH_SPRAY
+        | GRANULAR_SPREAD => Effect::Granular,
         _ => return None,
     })
 }

@@ -10,16 +10,25 @@
 /// A part's effects run in a fixed order, [`Effect::PART_ORDER`]:
 ///
 /// ```text
-/// high-pass → low-pass → EQ → drive → bitcrush → compressor
-///   → chorus → flanger → phaser → tremolo → auto-pan → delay → reverb
+/// high-pass → low-pass → formant → EQ → drive → tape → bitcrush
+///   → ring modulator → frequency shifter → transient shaper → compressor
+///   → multiband compressor → chorus → flanger → phaser → tremolo
+///   → auto-pan → widener → delay → granular delay → reverb
 ///   → gain and pan → (send to the master reverb)
 /// ```
 ///
 /// Tone shaping first, so that what is distorted and compressed is the
 /// sound as it was meant to be heard; dynamics before modulation, so that
-/// the compressor does not pump with the sweep; time effects last, so that
-/// every echo and every reflection carries the colour of the stages before
-/// it, as an echo of a guitar through its pedals does.
+/// the compressor does not pump with the sweep; the stereo image after the
+/// stages that move it; time effects last, so that every echo and every
+/// reflection carries the colour of the stages before it, as an echo of a
+/// guitar through its pedals does. A part without the stages added after
+/// 0.2.0 runs the others in the order they always had.
+///
+/// There is no vocoder: `manguebyte-dsp`'s [`Vocoder`](manguebyte_dsp::Vocoder)
+/// imposes the spectrum of one signal on another, and a part's chain has one
+/// signal. Without a second one it is a filter bank shaping the part by
+/// itself, not a vocoder.
 ///
 /// The master bus ([`Effect::MASTER_ORDER`]) adds the parts and the return
 /// of its shared reverb, then runs the glue compressor, the master gain and
@@ -58,6 +67,23 @@ pub enum Effect {
     Glue,
     /// Code 14: the master bus's true-peak limiter, `master.limiter.*`.
     Limiter,
+    /// Code 15: the formant (vowel) filter, `formant.*`.
+    Formant,
+    /// Code 16: tape saturation with wow and flutter, `tape.*`. It delays
+    /// its part: see [`Engine::part_latency_frames`](crate::Engine::part_latency_frames).
+    Tape,
+    /// Code 17: the ring modulator, `ringmod.*`.
+    Ringmod,
+    /// Code 18: the frequency shifter, `freqshift.*`.
+    Freqshift,
+    /// Code 19: the transient shaper, `transient.*`.
+    Transient,
+    /// Code 20: the three-band compressor, `multiband.*`.
+    Multiband,
+    /// Code 21: the stereo widener, `widener.*`.
+    Widener,
+    /// Code 22: the granular delay, `granular.*`.
+    Granular,
 }
 
 /// What an editor draws for an effect, as the `visual` field of the
@@ -66,12 +92,15 @@ pub enum Effect {
 ///
 /// | Kind | `x` | `y` |
 /// |------|-----|-----|
-/// | `filter_curve`, `eq_curve` | frequency, Hz, spaced evenly in octaves | gain, dB |
-/// | `transfer_curve` | input level, dBFS (compressor, glue, limiter); input sample, -1 to 1 (drive) | output level, dBFS; output sample |
-/// | `lfo_shape` | position in one cycle, 0 to 1 | what the cycle moves: delay in ms (chorus, flanger), frequency in Hz (phaser), gain 0 to 1 (tremolo), position -1 to 1 (auto-pan) |
+/// | `filter_curve`, `eq_curve` | frequency, Hz, spaced evenly in octaves | gain, dB (for the multiband compressor, of a steady full-scale sine) |
+/// | `transfer_curve` | input level, dBFS (compressor, glue, limiter); input sample, -1 to 1 (drive, tape) | output level, dBFS; output sample |
+/// | `lfo_shape` | position in one cycle, 0 to 1 | what the cycle moves: delay in ms (chorus, flanger), frequency in Hz (phaser), gain 0 to 1 (tremolo), position -1 to 1 (auto-pan), gain -1 to 1 (ring modulator) |
 /// | `delay_taps` | time after the sound, s | gain of the echo heard then |
 /// | `reverb_decay` | time after the sound, s | level of the tail, dB |
 /// | `bitcrush_steps` | input sample, -1 to 1 | output sample |
+/// | `frequency_map` | frequency in, Hz, spaced evenly in octaves | frequency out, Hz (frequency shifter) |
+/// | `gain_envelope` | time after a hit, s | gain the transient shaper applies, dB |
+/// | `width_curve` | frequency, Hz, spaced evenly in octaves | gain of the side signal, 0 to 2 (widener) |
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Visual {
@@ -89,6 +118,12 @@ pub enum Visual {
     ReverbDecay,
     /// The staircase of a quantiser.
     BitcrushSteps,
+    /// Where each frequency is moved to.
+    FrequencyMap,
+    /// A gain against the time since a hit.
+    GainEnvelope,
+    /// The stereo width against frequency.
+    WidthCurve,
 }
 
 impl Visual {
@@ -102,13 +137,16 @@ impl Visual {
             Self::DelayTaps => "delay_taps",
             Self::ReverbDecay => "reverb_decay",
             Self::BitcrushSteps => "bitcrush_steps",
+            Self::FrequencyMap => "frequency_map",
+            Self::GainEnvelope => "gain_envelope",
+            Self::WidthCurve => "width_curve",
         }
     }
 }
 
 impl Effect {
     /// Every effect, in the order of its code.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 23] = [
         Self::Lowpass,
         Self::Reverb,
         Self::Highpass,
@@ -124,22 +162,38 @@ impl Effect {
         Self::Delay,
         Self::Glue,
         Self::Limiter,
+        Self::Formant,
+        Self::Tape,
+        Self::Ringmod,
+        Self::Freqshift,
+        Self::Transient,
+        Self::Multiband,
+        Self::Widener,
+        Self::Granular,
     ];
 
     /// The effects of a part, in the order the chain runs them.
-    pub const PART_ORDER: [Self; 13] = [
+    pub const PART_ORDER: [Self; 21] = [
         Self::Highpass,
         Self::Lowpass,
+        Self::Formant,
         Self::Eq,
         Self::Drive,
+        Self::Tape,
         Self::Bitcrush,
+        Self::Ringmod,
+        Self::Freqshift,
+        Self::Transient,
         Self::Compressor,
+        Self::Multiband,
         Self::Chorus,
         Self::Flanger,
         Self::Phaser,
         Self::Tremolo,
         Self::Autopan,
+        Self::Widener,
         Self::Delay,
+        Self::Granular,
         Self::Reverb,
     ];
 
@@ -165,6 +219,14 @@ impl Effect {
             Self::Delay => 12,
             Self::Glue => 13,
             Self::Limiter => 14,
+            Self::Formant => 15,
+            Self::Tape => 16,
+            Self::Ringmod => 17,
+            Self::Freqshift => 18,
+            Self::Transient => 19,
+            Self::Multiband => 20,
+            Self::Widener => 21,
+            Self::Granular => 22,
         }
     }
 
@@ -196,6 +258,14 @@ impl Effect {
             Self::Delay => "delay",
             Self::Glue => "glue",
             Self::Limiter => "limiter",
+            Self::Formant => "formant",
+            Self::Tape => "tape",
+            Self::Ringmod => "ringmod",
+            Self::Freqshift => "freqshift",
+            Self::Transient => "transient",
+            Self::Multiband => "multiband",
+            Self::Widener => "widener",
+            Self::Granular => "granular",
         }
     }
 
@@ -214,15 +284,23 @@ impl Effect {
     /// What an editor draws for the effect.
     pub const fn visual(self) -> Visual {
         match self {
-            Self::Lowpass | Self::Highpass => Visual::FilterCurve,
-            Self::Eq => Visual::EqCurve,
-            Self::Drive | Self::Compressor | Self::Glue | Self::Limiter => Visual::TransferCurve,
-            Self::Bitcrush => Visual::BitcrushSteps,
-            Self::Chorus | Self::Flanger | Self::Phaser | Self::Tremolo | Self::Autopan => {
-                Visual::LfoShape
+            Self::Lowpass | Self::Highpass | Self::Formant => Visual::FilterCurve,
+            Self::Eq | Self::Multiband => Visual::EqCurve,
+            Self::Drive | Self::Tape | Self::Compressor | Self::Glue | Self::Limiter => {
+                Visual::TransferCurve
             }
-            Self::Delay => Visual::DelayTaps,
+            Self::Bitcrush => Visual::BitcrushSteps,
+            Self::Chorus
+            | Self::Flanger
+            | Self::Phaser
+            | Self::Tremolo
+            | Self::Autopan
+            | Self::Ringmod => Visual::LfoShape,
+            Self::Delay | Self::Granular => Visual::DelayTaps,
             Self::Reverb => Visual::ReverbDecay,
+            Self::Freqshift => Visual::FrequencyMap,
+            Self::Transient => Visual::GainEnvelope,
+            Self::Widener => Visual::WidthCurve,
         }
     }
 

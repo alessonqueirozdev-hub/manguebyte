@@ -19,14 +19,28 @@
 //! | tremolo, auto-pan | [`LfoCycle`], through what the effect does with its wave |
 //! | delay | [`DelayTaps`], with the spread of a ping-pong between the sides |
 //! | reverb | [`ReverbDecay`] at 1 kHz |
+//! | formant filter | three [`SvfResponse`] band-passes at the vowel's formants, added as the filter adds them |
+//! | tape | [`TapeSaturation::curve`](manguebyte_dsp::TapeSaturation::curve), the bend before the emphasis and the transport, with the mix |
+//! | ring modulator | one cycle of the gain, the dry signal and the cosine carrier by the mix |
+//! | frequency shifter | where each frequency goes, `|f + shift|` |
+//! | transient shaper | [`TransientShaper`](manguebyte_dsp::TransientShaper)'s gain over a hit that dies away |
+//! | three-band compressor | the [`CrossoverResponse`] bands, each turned down by what [`Compressor`] settles at for a steady full-scale sine and up by its make-up |
+//! | widener | the side's gain: the width, above the bass-mono crossover while that is on |
+//! | granular delay | nominal echoes: `k` times the position and half the spray, gain the mix by the feedback to the power `k - 1` |
 //!
 //! The bitcrusher is this crate's own, and so is its staircase. The axes
 //! are those of [`Visual`], which the crate's README lists.
 
-use manguebyte_dsp::SvfMode;
+use manguebyte_core::AudioBuffer;
 use manguebyte_dsp::curve::{
-    BiquadResponse, ChorusSweep, CompressorTransfer, Curve as _, DelayTaps, FrequencyResponse,
-    LfoCycle, LimiterTransfer, PhaserSweep, ReverbDecay, SvfResponse, linear_spaced, log_spaced,
+    BiquadResponse, ChorusSweep, CompressorTransfer, CrossoverResponse, Curve as _, DelayTaps,
+    FrequencyResponse, LfoCycle, LimiterTransfer, PhaserSweep, ReverbDecay, SvfResponse,
+    linear_spaced, log_spaced,
+};
+use manguebyte_dsp::fft::Complex;
+use manguebyte_dsp::{
+    Compressor, CrossoverSlope, FormantFilter, ProcessSpec, Processor, SvfMode, TapeSaturation,
+    TransientShaper,
 };
 use manguebyte_params::Param;
 
@@ -68,6 +82,21 @@ const REVERB_CURVE_HZ: f64 = 1_000.0;
 const PART_REVERB_DAMPING: f64 = 0.45;
 const PART_REVERB_SIZE: f64 = 0.6;
 
+/// The bandwidths of the formant filter's three resonances, in hertz, and
+/// their levels in decibels: `manguebyte-dsp`'s [`FormantFilter`], which
+/// does not publish them. `tests/effects_added.rs` holds the curve to the
+/// filter's own response.
+const FORMANT_BANDWIDTHS_HZ: [f64; 3] = [80.0, 100.0, 140.0];
+const FORMANT_LEVELS_DB: [f64; 3] = [0.0, -6.0, -12.0];
+/// The highest a formant sits, as a fraction of the sample rate.
+const FORMANT_HIGHEST_RATIO: f64 = 0.45;
+
+/// How long a hit the transient shaper's curve follows lasts, seconds, and
+/// how far it falls: 8.7 dB every 50 ms, as the shaper's own description
+/// has a note dying away.
+const HIT_SECONDS: f64 = 0.5;
+const HIT_DB_PER_SECOND: f64 = 8.7 / 0.05;
+
 fn db(gain: f64) -> f64 {
     20.0 * gain.max(1e-12).log10()
 }
@@ -93,6 +122,108 @@ fn response(sample_rate: f64, points: usize, response: &impl FrequencyResponse) 
     frequencies(sample_rate, points)
         .into_iter()
         .map(|frequency| [frequency as f32, response.magnitude_db_at(frequency) as f32])
+        .collect()
+}
+
+/// The gain of the formant filter at each frequency, in decibels.
+fn formant_curve(params: &ChainParams, sample_rate: f64, points: usize) -> Vec<[f32; 2]> {
+    let p = &params.formant;
+    let formants = FormantFilter::<f32>::new()
+        .with_vowel(p.vowel.plain())
+        .with_shift(p.shift.plain())
+        .formants_hz();
+    let gain = 10f64.powf(p.gain.plain() / 20.0);
+    let mix = p.mix.plain();
+    let bands = [0, 1, 2].map(|k| {
+        let hertz = formants[k].min(FORMANT_HIGHEST_RATIO * sample_rate);
+        let q = hertz / FORMANT_BANDWIDTHS_HZ[k];
+        (
+            SvfResponse::new(SvfMode::Bandpass, hertz, q, sample_rate),
+            10f64.powf(FORMANT_LEVELS_DB[k] / 20.0),
+        )
+    });
+    frequencies(sample_rate, points)
+        .into_iter()
+        .map(|frequency| {
+            let mut sum = Complex::new(1.0 - mix, 0.0);
+            for (band, level) in &bands {
+                let response = band.response_at(frequency);
+                sum.re += response.re * level * gain * mix;
+                sum.im += response.im * level * gain * mix;
+            }
+            [frequency as f32, db(sum.re.hypot(sum.im)) as f32]
+        })
+        .collect()
+}
+
+/// The gain, in decibels, a steady full-scale sine settles at through the
+/// three-band compressor at each frequency.
+fn multiband_curve(params: &ChainParams, sample_rate: f64, points: usize) -> Vec<[f32; 2]> {
+    let p = &params.multiband;
+    let crossover = CrossoverResponse::new(
+        CrossoverSlope::Lr4,
+        &[p.low_freq.plain(), p.high_freq.plain()],
+        sample_rate,
+    );
+    let bands = [
+        (&p.low_threshold, &p.low_ratio, &p.low_makeup),
+        (&p.mid_threshold, &p.mid_ratio, &p.mid_makeup),
+        (&p.high_threshold, &p.high_ratio, &p.high_makeup),
+    ]
+    .map(|(threshold, ratio, makeup)| {
+        let mut compressor = Compressor::<f32>::new();
+        compressor.set_threshold_db(threshold.plain());
+        compressor.set_ratio(ratio.plain());
+        compressor.set_knee_db(p.knee.plain());
+        (compressor, makeup.plain())
+    });
+    frequencies(sample_rate, points)
+        .into_iter()
+        .map(|frequency| {
+            let mut sum = Complex::new(0.0, 0.0);
+            for (index, (compressor, makeup)) in bands.iter().enumerate() {
+                let Some(band) = crossover.band(index) else {
+                    continue;
+                };
+                let response = band.response_at(frequency);
+                let level = db(response.re.hypot(response.im));
+                let gain = 10f64.powf((makeup - compressor.static_reduction_db(level)) / 20.0);
+                sum.re += response.re * gain;
+                sum.im += response.im * gain;
+            }
+            [frequency as f32, db(sum.re.hypot(sum.im)) as f32]
+        })
+        .collect()
+}
+
+/// The gain the transient shaper applies over a hit that starts at full
+/// scale and dies away: the processor itself, run offline.
+fn transient_curve(params: &ChainParams, sample_rate: f64, points: usize) -> Vec<[f32; 2]> {
+    let p = &params.transient;
+    let mut shaper = TransientShaper::<f32>::new()
+        .with_attack_db(p.attack_gain.plain())
+        .with_sustain_db(p.sustain_gain.plain())
+        .with_attack_ms(p.attack_time.plain())
+        .with_sustain_ms(p.sustain_time.plain());
+    shaper.prepare(&ProcessSpec {
+        sample_rate,
+        max_block_size: 1,
+        num_channels: 1,
+    });
+    let mut frame = AudioBuffer::<f32>::new(1, 1);
+    let mut done = 0usize;
+    linear(0.0, HIT_SECONDS, points)
+        .into_iter()
+        .map(|time| {
+            let upto = (time * sample_rate).round() as usize + 1;
+            while done < upto {
+                let seconds = done as f64 / sample_rate;
+                frame.channel_mut(0)[0] = 10f64.powf(-HIT_DB_PER_SECOND * seconds / 20.0) as f32;
+                shaper.process(&mut frame);
+                done += 1;
+            }
+            [time as f32, shaper.gain_db() as f32]
+        })
         .collect()
 }
 
@@ -280,6 +411,71 @@ pub(crate) fn part_curve(
                 sample_rate,
             );
             tail(&decay, p.mix.plain(), points)
+        }
+        Effect::Formant => formant_curve(params, sample_rate, points),
+        Effect::Tape => {
+            let p = &params.tape;
+            let tape = TapeSaturation::<f32>::new()
+                .with_drive_db(p.drive.plain())
+                .with_asymmetry(p.asymmetry.plain());
+            let mix = p.mix.plain();
+            linear(-1.0, 1.0, points)
+                .into_iter()
+                .map(|x| [x as f32, (x + (tape.curve(x) - x) * mix) as f32])
+                .collect()
+        }
+        Effect::Ringmod => {
+            let mix = params.ringmod.mix.plain();
+            linear(0.0, 1.0, points)
+                .into_iter()
+                .map(|phase| {
+                    let carrier = (core::f64::consts::TAU * phase).cos();
+                    [phase as f32, (1.0 - mix + mix * carrier) as f32]
+                })
+                .collect()
+        }
+        Effect::Freqshift => {
+            let shift = params.freqshift.shift.plain();
+            frequencies(sample_rate, points)
+                .into_iter()
+                .map(|frequency| [frequency as f32, (frequency + shift).abs() as f32])
+                .collect()
+        }
+        Effect::Transient => transient_curve(params, sample_rate, points),
+        Effect::Multiband => multiband_curve(params, sample_rate, points),
+        Effect::Widener => {
+            let p = &params.widener;
+            let width = p.width.plain();
+            let high =
+                CrossoverResponse::new(CrossoverSlope::Lr4, &[p.bass_freq.plain()], sample_rate)
+                    .band(1)?;
+            frequencies(sample_rate, points)
+                .into_iter()
+                .map(|frequency| {
+                    let kept = if p.bass_mono.value() {
+                        let response = high.response_at(frequency);
+                        response.re.hypot(response.im)
+                    } else {
+                        1.0
+                    };
+                    [frequency as f32, (width * kept) as f32]
+                })
+                .collect()
+        }
+        Effect::Granular => {
+            let p = &params.granular;
+            let apart = (p.position.plain() + 0.5 * p.spray.plain()).max(1.0 / sample_rate);
+            let (mix, feedback) = (p.mix.plain(), p.feedback.plain().abs());
+            let mut gain = mix;
+            let mut echoes = Vec::new();
+            for echo in 1..=points {
+                if gain < LAST_TAP && echo > 1 {
+                    break;
+                }
+                echoes.push([(apart * echo as f64) as f32, gain as f32]);
+                gain *= feedback;
+            }
+            echoes
         }
         Effect::Glue | Effect::Limiter => return None,
     };

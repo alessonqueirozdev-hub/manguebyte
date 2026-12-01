@@ -80,7 +80,7 @@ fn typed_values_land_where_the_table_says() {
 }
 
 #[test]
-fn the_kind_codes_are_one_to_six() {
+fn the_kind_codes_are_one_to_seven() {
     let kinds = [
         (RecordKind::NoteOn, 1),
         (RecordKind::NoteOff, 2),
@@ -88,6 +88,7 @@ fn the_kind_codes_are_one_to_six() {
         (RecordKind::Choke, 4),
         (RecordKind::AllNotesOff, 5),
         (RecordKind::Cancel, 6),
+        (RecordKind::Controller, 7),
     ];
     for (kind, code) in kinds {
         assert_eq!(kind.code(), code);
@@ -96,7 +97,7 @@ fn the_kind_codes_are_one_to_six() {
     let known: Vec<u8> = (0..=255u8)
         .filter(|&code| RecordKind::from_code(code).is_some())
         .collect();
-    assert_eq!(known, [1, 2, 3, 4, 5, 6]);
+    assert_eq!(known, [1, 2, 3, 4, 5, 6, 7]);
     assert_eq!(EventRecord::choke(5, 6).to_bytes()[8], 4);
     assert_eq!(EventRecord::all_notes_off(5, 6).to_bytes()[8], 5);
     assert_eq!(EventRecord::cancel(5, 6).to_bytes()[8], 6);
@@ -188,7 +189,7 @@ fn xorshift(state: &mut u64) -> u64 {
 #[test]
 fn any_32_bytes_read_back_unchanged_and_decode_without_panicking() {
     let mut state = 0x9E37_79B9_7F4A_7C15u64;
-    let mut decoded = [0usize; 7];
+    let mut decoded = [0usize; 8];
     for round in 0..200_000 {
         let mut bytes = [0u8; 32];
         for chunk in bytes.chunks_exact_mut(8) {
@@ -199,6 +200,10 @@ fn any_32_bytes_read_back_unchanged_and_decode_without_panicking() {
             bytes[8] %= 8;
             bytes[12] %= 160;
             bytes[13] %= 20;
+            // A controller below 768, two thirds of them below 512.
+            bytes[21] %= 3;
+            bytes[22] = 0;
+            bytes[23] = 0;
         }
         if round % 4 == 0 {
             bytes[16..20].copy_from_slice(&((round % 11) as f32 / 10.0).to_le_bytes());
@@ -232,6 +237,15 @@ fn any_32_bytes_read_back_unchanged_and_decode_without_panicking() {
             Some(Event::Choke { .. }) => 4,
             Some(Event::AllNotesOff { .. }) => 5,
             Some(Event::Cancel { .. }) => 6,
+            Some(Event::Controller {
+                channel,
+                controller,
+                value,
+                ..
+            }) => {
+                assert!(channel <= 15 && controller < 512 && value.is_finite());
+                7
+            }
         };
         decoded[index] += 1;
     }
@@ -295,5 +309,81 @@ fn decoding_follows_the_rules() {
     assert_eq!(
         EventRecord::all_notes_off(0, 2).decode(),
         Some(Event::AllNotesOff { part: 2 })
+    );
+}
+
+/// Kind 7 was added after the others: the controller of a sampler part, in
+/// the `param` and `value` fields and on a `channel`, and nothing else.
+#[test]
+fn a_controller_record_names_a_controller_below_512_and_a_finite_value() {
+    let record = EventRecord::controller(9, 3, 300, 0.25);
+    let bytes = record.to_bytes();
+    assert_eq!(bytes[8], 7);
+    assert_eq!(
+        &bytes[offset::PARAM..offset::PARAM + 4],
+        &300u32.to_le_bytes()
+    );
+    assert_eq!(
+        &bytes[offset::VALUE..offset::VALUE + 8],
+        &0.25f64.to_le_bytes()
+    );
+    assert_eq!(
+        record.with_channel(5).decode(),
+        Some(Event::Controller {
+            part: 3,
+            channel: 5,
+            controller: 300,
+            value: 0.25
+        })
+    );
+    assert_eq!(record.decode().map(|event| event.part()), Some(3));
+    assert!(EventRecord::controller(0, 0, 511, 1.0).decode().is_some());
+    assert!(EventRecord::controller(0, 0, 0, 0.0).decode().is_some());
+    assert_eq!(EventRecord::controller(0, 0, 512, 0.5).decode(), None);
+    assert_eq!(
+        EventRecord {
+            param: 1 << 16,
+            ..record
+        }
+        .decode(),
+        None
+    );
+    assert_eq!(
+        EventRecord {
+            param: u32::MAX,
+            ..record
+        }
+        .decode(),
+        None
+    );
+    assert_eq!(record.with_channel(16).decode(), None);
+    assert_eq!(
+        EventRecord {
+            value: f64::NAN,
+            ..record
+        }
+        .decode(),
+        None
+    );
+    assert_eq!(
+        EventRecord {
+            value: f64::INFINITY,
+            ..record
+        }
+        .decode(),
+        None
+    );
+    // A value out of 0 to 1 is the part's to hold, not a record to refuse.
+    assert!(EventRecord::controller(0, 0, 1, 7.0).decode().is_some());
+    // Fields the kind does not use may hold anything.
+    assert!(
+        EventRecord {
+            note: 255,
+            velocity: f32::NAN,
+            flags: 255,
+            ..record
+        }
+        .decode()
+        .is_some()
     );
 }

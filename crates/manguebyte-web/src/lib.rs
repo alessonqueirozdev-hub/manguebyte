@@ -415,6 +415,7 @@ mod engine;
 #[allow(unsafe_code)]
 pub mod ffi;
 mod fx;
+mod inserts;
 mod level;
 mod load;
 mod master;
@@ -427,6 +428,7 @@ pub mod record;
 pub mod ring;
 mod sampled;
 mod synth;
+pub mod tune;
 mod voiced;
 
 pub use curve::{Curve, MAX_CURVE_POINTS};
@@ -448,6 +450,7 @@ pub use fx::{
 };
 pub use level::{Calibration, LOUDNESS_TARGET_LUFS, LOUDNESS_TOLERANCE_LU, Phrase, PhraseNote};
 pub use load::{SfzInstrument, SfzLoad};
+pub use manguebyte_dsp;
 pub use manguebyte_params::ParamId;
 pub use manguebyte_sampler;
 pub use master::{MASTER_LOOKAHEAD_SECONDS, TRUE_PEAK_DELAY, master_latency_frames};

@@ -6,7 +6,8 @@ use core::f64::consts::LN_2;
 use manguebyte_core::AudioBuffer;
 use manguebyte_dsp::event::NoteRef;
 use manguebyte_dsp::{
-    Oscillator, ProcessSpec, Processor, StateVariableFilter, SvfMode, Synth, Voice, Waveform,
+    Oscillator, ProcessSpec, Processor, StateVariableFilter, SvfMode, Synth, Tuning, Voice,
+    Waveform,
 };
 use manguebyte_params::ParamId;
 
@@ -261,6 +262,9 @@ struct Tone {
     amplitude: Envelope,
     filter_envelope: f64,
     key: u8,
+    /// The pitch of the key in the tuning, as an equal-tempered note
+    /// number: the key itself in 12-tone equal temperament.
+    pitch: f64,
     velocity: f64,
     /// [`SYNTH_ACCENT_OCTAVES`] for an accented note, 0 for another.
     accent_octaves: f64,
@@ -289,6 +293,7 @@ impl Tone {
             amplitude: Envelope::new(),
             filter_envelope: 0.0,
             key: 60,
+            pitch: 60.0,
             velocity: 0.0,
             accent_octaves: 0.0,
             gain: Ramp::at(0.0),
@@ -320,7 +325,7 @@ impl Tone {
     }
 
     fn tune(&mut self, settings: &SynthSettings) {
-        let frequency = 440.0 * ((f64::from(self.key) - 69.0) / 12.0 * LN_2).exp();
+        let frequency = 440.0 * ((self.pitch - 69.0) / 12.0 * LN_2).exp();
         let spread = (settings.detune_cents / 2_400.0 * LN_2).exp();
         self.oscillators[0].set_frequency(frequency / spread);
         self.oscillators[1].set_frequency(frequency * spread);
@@ -393,6 +398,8 @@ pub(crate) struct SynthVoice {
     sample_rate: f64,
     coefficients: Coefficients,
     tone: Tone,
+    /// The tuning of the keys.
+    key_tuning: Tuning,
     /// The note that was taken over, fading out.
     tail: Tone,
     tail_fade: Ramp,
@@ -414,6 +421,7 @@ impl SynthVoice {
                 nyquist_guard: 48_000.0 * 0.45,
             },
             tone: Tone::new(&settings),
+            key_tuning: Tuning::default(),
             tail: Tone::new(&settings),
             tail_fade: Ramp::at(0.0),
             steal_frames: 1,
@@ -481,6 +489,7 @@ impl Voice for SynthVoice {
     fn note_on_accented(&mut self, note: NoteRef, velocity: f32, accent: bool) {
         let tone = &mut self.tone;
         tone.key = note.key.min(127);
+        tone.pitch = self.key_tuning.key_pitch(tone.key);
         tone.velocity = f64::from(velocity);
         tone.tune(&self.settings);
         tone.accent_octaves = if accent { SYNTH_ACCENT_OCTAVES } else { 0.0 };
@@ -505,6 +514,11 @@ impl Voice for SynthVoice {
         tone.amplitude.stage = Stage::Attack;
         tone.filter_envelope = 1.0;
         tone.fading = false;
+    }
+
+    /// The notes that start from now on take their pitch from `tuning`.
+    fn set_tuning(&mut self, tuning: &Tuning) {
+        self.key_tuning.clone_from(tuning);
     }
 
     fn note_off(&mut self, _velocity: f32) {

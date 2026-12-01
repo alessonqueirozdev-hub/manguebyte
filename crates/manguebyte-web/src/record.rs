@@ -1,6 +1,7 @@
 //! The 32-byte event record shared with JavaScript.
 
 use manguebyte_params::ParamId;
+use manguebyte_sampler::MAX_CONTROLLERS;
 
 /// Size of one [`EventRecord`] in bytes.
 pub const RECORD_SIZE: usize = 32;
@@ -63,8 +64,9 @@ pub mod flag {
 
 /// What a record asks for, and its numeric code in the `kind` byte.
 ///
-/// Code 0 and codes above 6 are not kinds: a record that carries one is
-/// ignored.
+/// Code 0 and codes above 7 are not kinds: a record that carries one is
+/// ignored. Code 7, [`Controller`](RecordKind::Controller), was added after
+/// the others: an engine from before it ignores it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum RecordKind {
@@ -85,6 +87,17 @@ pub enum RecordKind {
     /// what is left of a bar that has been edited: send this, then the new
     /// events.
     Cancel = 6,
+    /// Code 7: set controller `param` (0 to 511) of a sampler part to
+    /// `value`, 0 to 1, on `channel`. The controllers an SFZ instrument's
+    /// `<opcode>_onccN` opcodes read: 0 to 119 are MIDI's (a MIDI value
+    /// divided by 127), 128 to 511 SFZ 2's extended ones, which no MIDI
+    /// message reaches. The value moves there over 10 ms. The pedal
+    /// (controller 64), all sound off (120), reset all controllers (121) and
+    /// all notes off (123) do what they do in MIDI, on `channel`, from a
+    /// value of 64/127 or more, and the other channel mode messages (122 and
+    /// 124 to 127) nothing. A part that does not play an SFZ instrument
+    /// leaves the record unrouted.
+    Controller = 7,
 }
 
 impl RecordKind {
@@ -97,6 +110,7 @@ impl RecordKind {
             4 => Some(Self::Choke),
             5 => Some(Self::AllNotesOff),
             6 => Some(Self::Cancel),
+            7 => Some(Self::Controller),
             _ => None,
         }
     }
@@ -139,9 +153,11 @@ pub struct EventRecord {
     pub channel: u8,
     /// Velocity, 0 to 1. Used by note on.
     pub velocity: f32,
-    /// The parameter, as a [`ParamId`]. Used by param.
+    /// The parameter, as a [`ParamId`]; for a controller record, the
+    /// controller's number. Used by param and controller.
     pub param: u32,
-    /// The parameter's new value in its own units. Used by param.
+    /// The parameter's new value in its own units; for a controller record,
+    /// the controller's value, 0 to 1. Used by param and controller.
     pub value: f64,
 }
 
@@ -196,6 +212,16 @@ impl EventRecord {
     /// [`RecordKind::Cancel`].
     pub fn cancel(frame: u64, part: u16) -> Self {
         Self::of_kind(RecordKind::Cancel, frame, part)
+    }
+
+    /// Controller `controller` of a sampler part set to `value`, 0 to 1, on
+    /// channel 0. See [`RecordKind::Controller`].
+    pub fn controller(frame: u64, part: u16, controller: u16, value: f64) -> Self {
+        Self {
+            param: u32::from(controller),
+            value,
+            ..Self::of_kind(RecordKind::Controller, frame, part)
+        }
     }
 
     /// The same record on another MIDI channel.
@@ -349,6 +375,17 @@ impl EventRecord {
             RecordKind::Choke => Some(Event::Choke { part }),
             RecordKind::AllNotesOff => Some(Event::AllNotesOff { part }),
             RecordKind::Cancel => Some(Event::Cancel { part }),
+            RecordKind::Controller => {
+                let controller = u16::try_from(self.param)
+                    .ok()
+                    .filter(|&controller| usize::from(controller) < MAX_CONTROLLERS)?;
+                (self.channel <= 15 && self.value.is_finite()).then_some(Event::Controller {
+                    part,
+                    channel: self.channel,
+                    controller,
+                    value: self.value,
+                })
+            }
         }
     }
 }
@@ -403,6 +440,18 @@ pub enum Event {
         /// The part.
         part: u16,
     },
+    /// Set a controller of a sampler part.
+    Controller {
+        /// The part.
+        part: u16,
+        /// MIDI channel, 0 to 15: the pedal and the channel mode messages
+        /// are the channel's.
+        channel: u8,
+        /// The controller, below [`MAX_CONTROLLERS`].
+        controller: u16,
+        /// Finite; the part holds it to 0 to 1.
+        value: f64,
+    },
 }
 
 impl Event {
@@ -414,7 +463,8 @@ impl Event {
             | Self::Param { part, .. }
             | Self::Choke { part }
             | Self::AllNotesOff { part }
-            | Self::Cancel { part } => part,
+            | Self::Cancel { part }
+            | Self::Controller { part, .. } => part,
         }
     }
 }

@@ -151,6 +151,24 @@ use manguebyte_params::ParamId;
 /// export, is unchanged.
 pub const ABI_VERSION: u32 = 2;
 
+/// How many additions the interface has had since [`ABI_VERSION`] 2 that
+/// leave what existed as it was, so that [`mb_abi_version`] stays 2: an
+/// engine, a worklet and a page of any revision work with those of another
+/// that has the exports and records they use, and a page checks
+/// [`mb_abi_revision`] (`engine.revision`) for what it may ask.
+///
+/// - Revision 0: the interface of 0.2.0.
+/// - Revision 1: the effects added to a part's chain after the thirteen of
+///   0.2.0 (bits 15 to 22 of its chain, [`Effect`](crate::Effect) codes 15
+///   to 22), the part's tuning ([`mb_set_tuning`], [`mb_key_frequency`]),
+///   the controller record of sampler parts
+///   ([`RecordKind::Controller`](crate::RecordKind::Controller), code 7)
+///   and [`mb_part_latency_frames`]. An engine of revision 0 answers
+///   [`status::BAD_CHAIN`] to the new chain bits and ignores the new
+///   record's kind, as it does any it does not know; a worklet of revision
+///   0 has none of the new exports.
+pub const ABI_REVISION: u32 = 1;
+
 /// The part number [`mb_effect_curve`] and [`mb_effect_running`] take for
 /// the master bus: above every part, -1 from JavaScript.
 pub const MASTER: u32 = u32::MAX;
@@ -195,6 +213,11 @@ pub mod status {
     /// [`Effect::code`](crate::Effect::code), or the part or the master bus
     /// cannot have that effect.
     pub const NO_SUCH_EFFECT: i32 = -14;
+    /// The tuning message is not valid ([`tune::decode`](crate::tune::decode)
+    /// says why, in the text buffer).
+    pub const BAD_TUNING: i32 = -15;
+    /// The part plays drums, whose keys have no tuning.
+    pub const NOT_TUNABLE: i32 = -16;
     /// Not an error: [`mb_sfz_measure`](super::mb_sfz_measure) did a step
     /// and there are more to do.
     pub const MEASURING: i32 = 1;
@@ -262,6 +285,7 @@ fn status_of(result: Result<(), EngineError>) -> i32 {
         Err(EngineError::InvalidConfig(_)) => status::INVALID_CONFIG,
         Err(EngineError::NotASampler(_)) => status::NOT_A_SAMPLER,
         Err(EngineError::LoaderFull(_)) => status::LOADER_FULL,
+        Err(EngineError::NotTunable(_)) => status::NOT_TUNABLE,
     }
 }
 
@@ -269,6 +293,12 @@ fn status_of(result: Result<(), EngineError>) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn mb_abi_version() -> u32 {
     ABI_VERSION
+}
+
+/// How many additions to [`ABI_VERSION`] 2 this module has: [`ABI_REVISION`].
+#[unsafe(no_mangle)]
+pub extern "C" fn mb_abi_revision() -> u32 {
+    ABI_REVISION
 }
 
 /// The size of one event record: 32.
@@ -1135,6 +1165,86 @@ pub unsafe extern "C" fn mb_part_chain(engine: *mut WebEngine, part: u32) -> i32
             .engine
             .part_chain(part)
             .map_or(status::NO_SUCH_PART, |chain| chain.bits() as i32),
+        Err(status) => status,
+    }
+}
+
+/// Makes part `part` play in the tuning the first `bytes` bytes of the input
+/// area describe ([`tune::decode`](crate::tune::decode) gives the layout, and
+/// `js/engine.js`' `encodeTuning` writes it), as
+/// [`Engine::set_tuning`](crate::Engine::set_tuning) does. A message of an MTS
+/// kind changes the tuning the part has. Returns a [`status`]:
+/// [`status::BAD_TUNING`] if the message is not valid, with the text buffer
+/// saying why, [`status::NOT_TUNABLE`] for a part that plays drums,
+/// [`status::BAD_INPUT`] if `bytes` runs past the input area, and
+/// [`status::NO_SUCH_PART`] and [`status::BAD_PART`]. Allocates.
+///
+/// # Safety
+///
+/// `engine` is null or a live pointer from [`mb_engine_new`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_set_tuning(engine: *mut WebEngine, part: u32, bytes: u32) -> i32 {
+    // SAFETY: as the caller promises.
+    let Some(web) = (unsafe { web(engine) }) else {
+        return status::NO_ENGINE;
+    };
+    let part = match part_number(part) {
+        Ok(part) => part,
+        Err(status) => return status,
+    };
+    let Some(message) = web.input.get(..bytes as usize) else {
+        return web.fail(status::BAD_INPUT, "the tuning runs past the input area");
+    };
+    let Some(current) = web.engine.part_tuning(part) else {
+        return status::NO_SUCH_PART;
+    };
+    let tuning = match crate::tune::decode(message, current) {
+        Ok(tuning) => tuning,
+        Err(error) => return web.fail(status::BAD_TUNING, error),
+    };
+    status_of(web.engine.set_tuning(part, &tuning))
+}
+
+/// The frequency in hertz that key `key` of part `part` sounds in its
+/// tuning ([`Engine::key_frequency`](crate::Engine::key_frequency)), or NaN
+/// if there is no such part or the key is above 127.
+///
+/// # Safety
+///
+/// `engine` is null or a live pointer from [`mb_engine_new`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_key_frequency(engine: *mut WebEngine, part: u32, key: u32) -> f64 {
+    // SAFETY: as the caller promises.
+    let Some(web) = (unsafe { web(engine) }) else {
+        return f64::NAN;
+    };
+    let (Ok(part), Ok(key)) = (part_number(part), u8::try_from(key)) else {
+        return f64::NAN;
+    };
+    if key > 127 {
+        return f64::NAN;
+    }
+    web.engine.key_frequency(part, key).unwrap_or(f64::NAN)
+}
+
+/// How many frames late the effects of part `part` put its sound out
+/// ([`Engine::part_latency_frames`](crate::Engine::part_latency_frames)),
+/// or a [`status`]: [`status::NO_SUCH_PART`], [`status::BAD_PART`].
+///
+/// # Safety
+///
+/// `engine` is null or a live pointer from [`mb_engine_new`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_part_latency_frames(engine: *mut WebEngine, part: u32) -> i32 {
+    // SAFETY: as the caller promises.
+    let Some(web) = (unsafe { web(engine) }) else {
+        return status::NO_ENGINE;
+    };
+    match part_number(part) {
+        Ok(part) => web
+            .engine
+            .part_latency_frames(part)
+            .map_or(status::NO_SUCH_PART, |frames| frames as i32),
         Err(status) => status,
     }
 }
