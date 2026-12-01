@@ -197,3 +197,21 @@ test('the chain bits of the added effects are the engine\'s', { skip: skipWithou
     engine.release();
   }
 });
+
+test('a worklet from before tunings is answered as a module that cannot tune', { skip: skipWithoutWasm }, async () => {
+  const context = new FakeContext(0);
+  const engine = await make(context);
+  try {
+    // An old, cached worklet.js answers a message it does not know with
+    // nothing at all.
+    const old = (type) => ['setTuning', 'keyFrequency', 'partLatency'].includes(type);
+    const request = engine.request.bind(engine);
+    engine.request = (type, ...rest) => (old(type) ? Promise.resolve(undefined) : request(type, ...rest));
+    await assert.rejects(engine.setTuning(0, { equal: 19 }), /setTuning: the tuning is not valid, or the module cannot tune parts/);
+    assert.ok(Number.isNaN(await engine.keyFrequency(0, 69)));
+    assert.equal(await engine.partLatency(0), null);
+    await engine.close();
+  } finally {
+    engine.release();
+  }
+});

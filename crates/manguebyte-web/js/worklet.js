@@ -500,7 +500,13 @@ export class ManguebyteProcessor extends AudioWorkletProcessor {
         result = typeof x.mb_key_frequency === 'function' ? x.mb_key_frequency(engine, message.part, message.key) : NaN;
         break;
       case 'partLatency':
-        result = typeof x.mb_part_latency_frames === 'function' ? x.mb_part_latency_frames(engine, message.part) : 0;
+        // A module without the export has no tape, but a part that is not
+        // there has no latency to say: -6, `ffi::status::NO_SUCH_PART`.
+        if (typeof x.mb_part_latency_frames === 'function') {
+          result = x.mb_part_latency_frames(engine, message.part);
+        } else {
+          result = typeof x.mb_part_chain === 'function' && x.mb_part_chain(engine, message.part) < 0 ? -6 : 0;
+        }
         break;
       case 'paramsJson':
         result = this.text(x.mb_params_json(engine, message.part));

@@ -327,7 +327,7 @@ export const TEMPERAMENTS = Object.freeze([
 export const TUNING_HEADER_BYTES = 40;
 
 /** The most bytes a tuning message may have (`tune::MAX_BYTES`). */
-export const TUNING_MAX_BYTES = 1 << 20;
+export const TUNING_MAX_BYTES = 1 << 16;
 
 /** The pitch classes by name, for a temperament's `key`. */
 const PITCH_CLASSES = Object.freeze({
@@ -1214,9 +1214,10 @@ export class ManguebyteEngine {
    * messages carry a value of 0 to 127: pass 64 / 127 for what a controller
    * sends as 64; 128 to 511 are SFZ 2's extended ones, which no MIDI message
    * reaches. A value out of 0 to 1 is held to it. The value moves there over
-   * 10 ms. Controller 64 is the sustain pedal (down from 64 / 127 up), 120
-   * all sound off, 121 reset all controllers and 123 all notes off, as in
-   * MIDI, on the channel the call names. A part that plays no SFZ instrument
+   * 10 ms. Controller 64 is the sustain pedal (down from 64 / 127 up, up
+   * below it); 120 all sound off, 121 reset all controllers and 123 all
+   * notes off act whatever the value, as in MIDI, on the channel the call
+   * names. A part that plays no SFZ instrument
    * leaves the record unrouted (`stats().unrouted`); an engine of revision 0
    * ignores it (`stats().ignored`).
    */
@@ -1225,6 +1226,9 @@ export class ManguebyteEngine {
       throw new RangeError(`controller must be a whole number from 0 to 511, not ${controller}`);
     }
     if (typeof value !== 'number' || !Number.isFinite(value)) throw new RangeError(`controller value must be a number, not ${value}`);
+    if (!Number.isInteger(channel) || channel < 0 || channel > 15) {
+      throw new RangeError(`channel must be a whole number from 0 to 15, not ${channel}`);
+    }
     return this.schedule({ frame: this.frameFor(time), kind: KIND.controller, part, channel, param: controller, value });
   }
 
@@ -1243,7 +1247,12 @@ export class ManguebyteEngine {
    */
   async setTuning(part, tuning) {
     const bytes = encodeTuning(tuning);
-    const result = await this.request('setTuning', { part, bytes: bytes.buffer }, [bytes.buffer]);
+    // A worklet from before tunings (an old file, cached) does not know the
+    // message and answers nothing: the same as a module that cannot make one.
+    const answer = await this.request('setTuning', { part, bytes: bytes.buffer }, [bytes.buffer]);
+    const result = answer !== null && typeof answer === 'object' && typeof answer.status === 'number'
+      ? answer
+      : { status: -15, error: null };
     if (result.status !== 0) {
       const detail = result.error && result.error.byteLength > 0
         ? new TextDecoder().decode(result.error)
@@ -1253,8 +1262,10 @@ export class ManguebyteEngine {
   }
 
   /** The frequency in hertz key `key` of `part` sounds in its tuning, or NaN if there is no such part. */
-  keyFrequency(part, key) {
-    return this.request('keyFrequency', { part, key });
+  async keyFrequency(part, key) {
+    const hertz = await this.request('keyFrequency', { part, key });
+    // A worklet that predates tunings answers nothing: no such key to say.
+    return typeof hertz === 'number' ? hertz : Number.NaN;
   }
 
   /**
@@ -1265,7 +1276,8 @@ export class ManguebyteEngine {
    */
   async partLatency(part) {
     const frames = await this.request('partLatency', { part });
-    return frames < 0 ? null : frames;
+    // A worklet that predates the call answers nothing: it cannot say.
+    return typeof frames === 'number' && frames >= 0 ? frames : null;
   }
 
   /** Sets how much of `part` goes to the master bus's shared reverb, 0 to 1, at `time`. */

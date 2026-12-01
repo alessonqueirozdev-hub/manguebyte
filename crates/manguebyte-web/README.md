@@ -696,8 +696,11 @@ console.log(await engine.partLatency(0)); // 411: the tape delays its part
 ```
 
 `CHAIN.all` is every effect there is, `CHAIN.all_0_2` the thirteen it was
-before. Over the bridge, `createPart` and `setChain` with `'all'` fall back
-to those thirteen for a plugin that does not know the rest.
+before: a part made with `'all'` now has the eight added stages too, which
+take their memory when it is made (the granular delay's lines and the tape's
+most), and `CHAIN.all` is a different number. Over the bridge, `createPart` and `setChain` with `'all'` fall back
+to those thirteen for a plugin that does not know the rest, and `revision`
+stays 0 until `await bridge.queryRevision()` asks the plugin.
 
 ## Controllers
 
@@ -715,8 +718,9 @@ that starts meanwhile starting with the value it has then; it is the same
 whatever the quantum (`tests/controllers.rs`).
 
 The pedal and the channel mode messages are the channel's, as in MIDI:
-controller 64 is the sustain pedal (down from `64 / 127` up), 120 all sound
-off, 121 reset all controllers, 123 all notes off. A controller set before
+controller 64 is the sustain pedal (down from `64 / 127` up, up below it),
+and 120 all sound off, 121 reset all controllers and 123 all notes off act
+whatever the value. A controller set before
 the instrument loads stays set (the instrument's `set_ccN` starts only the
 controllers nobody has set). A part that is not a sampler leaves the record
 unrouted (`stats().unrouted`); an engine from before the kind ignores it
@@ -749,10 +753,14 @@ Vallotti, Young or just, on a root `key` from 0 to 11 or `'C'`...`'B'`),
 changes the tuning the part already has (a note change the keys it names, a
 bulk dump every key), and either refuses the settings it makes meaningless.
 `encodeTuning` writes the message
-([`tune`](src/tune.rs) documents its bytes) and `mb_set_tuning` reads it,
-off the audio thread, from the input area: a message that is not a tuning
-is refused with its reason (`BAD_TUNING`, -15, and the text buffer), and a
-part that plays drums with `NOT_TUNABLE` (-16).
+([`tune`](src/tune.rs) documents its bytes) and `mb_set_tuning` reads it
+from the input area. That is a control call, which allocates and parses the
+text: in a browser it runs in the worklet between two render quanta, like
+the parse of an SFZ text, so a message is held to 64 KiB
+(`TUNING_MAX_BYTES`, `tune::MAX_BYTES`) to bound the pause; the plugin of
+the bridge does it on its server thread. A message that is not a tuning is
+refused with its reason (`BAD_TUNING`, -15, and the text buffer), and a part
+that plays drums with `NOT_TUNABLE` (-16).
 
 Every instrument but the drums (`drums`, `analog_kit`, `drum_kit`) takes
 its pitches from the tuning: the synth, the instruments of

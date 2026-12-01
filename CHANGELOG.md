@@ -42,6 +42,12 @@ break the API.
   parts of the chain and stay the engine's own. There is no vocoder stage:
   a chain has one signal. `Chain` has eight more fields and `Effect::ALL`
   eight more entries, a change for Rust code that spells out every field.
+- **A change of behaviour:** `'all'` for a part's chain (`CHAIN.all`,
+  `Chain::ALL`) now includes the eight new stages, so its number is
+  different (bits 15 to 22 are set too) and a part made with it allocates
+  their memory, the granular delay's and the tape's lines most of all. They
+  start switched off and change nothing until switched on; `CHAIN.all_0_2`
+  is the thirteen it was.
 - A part plays in a tuning: `Engine::set_tuning`, `tune::decode`, the export
   `mb_set_tuning` and `engine.setTuning(part, tuning)` in JavaScript, for
   equal divisions of any period, the named temperaments, Scala `.scl` and

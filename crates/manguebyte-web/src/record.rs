@@ -93,9 +93,10 @@ pub enum RecordKind {
     /// divided by 127), 128 to 511 SFZ 2's extended ones, which no MIDI
     /// message reaches. The value moves there over 10 ms. The pedal
     /// (controller 64), all sound off (120), reset all controllers (121) and
-    /// all notes off (123) do what they do in MIDI, on `channel`, from a
-    /// value of 64/127 or more, and the other channel mode messages (122 and
-    /// 124 to 127) nothing. A part that does not play an SFZ instrument
+    /// all notes off (123) do what they do in MIDI, on `channel`: the pedal
+    /// is down from a value of 64/127 up and up again below it, and the three
+    /// channel mode messages act whatever the value, as MIDI's do; the other
+    /// channel mode messages (122 and 124 to 127) do nothing. A part that does not play an SFZ instrument
     /// leaves the record unrouted.
     Controller = 7,
 }

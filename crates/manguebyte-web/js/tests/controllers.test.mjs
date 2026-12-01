@@ -105,6 +105,9 @@ test('setController refuses what is not a controller and a part that has none le
     assert.throws(() => engine.setController(0, 1.5, 0.5), /from 0 to 511/);
     assert.throws(() => engine.setController(0, 74, Number.NaN), /must be a number/);
     assert.throws(() => engine.setController(0, 74, '0.5'), /must be a number/);
+    assert.throws(() => engine.setController(0, 74, 0.5, undefined, 16), /from 0 to 15/);
+    assert.throws(() => engine.setController(0, 74, 0.5, undefined, -1), /from 0 to 15/);
+    assert.throws(() => engine.setController(0, 74, 0.5, undefined, 1.5), /from 0 to 15/);
     await engine.createPart(0, 'synth');
     engine.setController(0, 74, 0.5, 0.01);
     engine.setController(0, 64, 1, 0.01, 3);

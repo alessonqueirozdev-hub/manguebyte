@@ -179,8 +179,13 @@ test('the effects added after 0.2.0 switch on, sound and draw their curves', { s
     assert.ok(Math.abs(Math.max(...transient.y) - 6) < 1.5);
     // Switched off, and fading out.
     for (const name of added) engine.removeEffect(0, name);
+    // Past the fade, 10 ms: none of the eight has a tail, so none is left
+    // running, though the note still sounds.
     await context.run(20);
-    for (const name of added) assert.equal(await engine.paramValue(0, `${name}.on`), 0, name);
+    for (const name of added) {
+      assert.equal(await engine.paramValue(0, `${name}.on`), 0, name);
+      assert.equal(await engine.effectRunning(0, name), false, name);
+    }
     await engine.close();
   } finally {
     engine.release();

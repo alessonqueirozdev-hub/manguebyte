@@ -34,9 +34,13 @@ use manguebyte_dsp::tuning::{
 /// The size of the header, in bytes.
 pub const HEADER_BYTES: usize = 40;
 
-/// The most bytes a tuning message may have: a Scala scale or an MTS message
-/// is small, and the limit keeps a hostile one from being parsed at length.
-pub const MAX_BYTES: usize = 1 << 20;
+/// The most bytes a tuning message may have, 64 KiB: a Scala scale, with its
+/// mapping, or an MTS message (408 bytes at the most) is far smaller than
+/// that, and the limit keeps a hostile one from being parsed at length.
+/// Decoding allocates and reads the text, and in a browser it happens in the
+/// worklet between two render quanta, as the parse of an SFZ text does, so
+/// the limit is what bounds that pause.
+pub const MAX_BYTES: usize = 1 << 16;
 
 /// The named temperaments, in the order of the `temperament` byte, by the
 /// names `js/engine.js` (`TEMPERAMENTS`) gives them.
@@ -112,8 +116,11 @@ fn f64_at(bytes: &[u8], at: usize) -> f64 {
 
 /// The tuning `bytes` describe. `current` is the tuning the part has, which
 /// an MTS message changes; every other kind makes a tuning of its own.
-/// Allocates (the texts), and takes a few hundred `exp2` and `log2`: not for
-/// the audio thread.
+/// Allocates (the texts), and takes a few hundred `exp2` and `log2`: it is
+/// a control call's work, never a render call's. In a browser the worklet
+/// does it between two quanta (the audio thread allows that, and
+/// [`MAX_BYTES`] bounds what it reads); the Aratu Bridge plugin does it on its
+/// server thread and hands the result over.
 ///
 /// # Errors
 ///
