@@ -144,6 +144,7 @@ endian.
 | 0x11 | set instrument | `u16` part, `u16` 0, `u32` instrument code | a reply |
 | 0x12 | remove part | `u16` part | a reply |
 | 0x13 | set chain | `u16` part, `u16` 0, `u32` chain bits | a reply |
+| 0x14 | set tuning | `u16` part, `u16` 0, then a tuning message (below) | a reply; with the reason as text if the message is not a tuning |
 | 0x20 | SFZ begin | `u16` part, `u16` 0, the SFZ text in UTF-8 | a reply with the files it names, a JSON array |
 | 0x21 | SFZ file | `u16` part, `u16` length of the path, the path in UTF-8, the file's bytes | a reply |
 | 0x22 | SFZ finish | `u16` part | a reply with a JSON summary |
@@ -160,7 +161,29 @@ thread and swapped in.
 
 The codes are the engine's own: instrument codes as `InstrumentKind::code`
 gives them and `INSTRUMENT` in `js/engine.js` lists them, chain bits as
-`Chain::bits` and `CHAIN`.
+`Chain::bits` and `CHAIN`: bits 0 to 12 are the thirteen effects of 0.2.0
+and bits 15 to 22 the eight added after (formant, tape, ring modulator,
+frequency shifter, transient shaper, multiband compressor, widener,
+granular delay); a plugin that predates them answers a chain with one of
+them with status -4, and `js/bridge.js` then makes a part of `'all'` with
+the thirteen it knows.
+
+### Tuning
+
+A tuning message (0x14) is the bytes `manguebyte_web::tune` describes and
+`encodeTuning` in `js/engine.js` writes: a 40-byte header (kind, temperament,
+root, reference key and frequency, transposition, detune, divisions or the
+lengths of the Scala texts) and, for a Scala scale, its `.scl` text and then
+its `.kbm` text, or, for an MTS message, the system-exclusive bytes. A single
+byte, 0, is the default tuning. The plugin makes the tuning on its server
+thread, answers at once, and hands it to the audio thread in the order of
+the messages, where the part takes it from the next frame it renders;
+`crates/manguebyte-web/js/tests/fixtures/tuning-golden.hex` pins the bytes
+on both sides. A message that is not a tuning is answered with status -15
+and its reason as text, one for a part that plays drums with -16, and one
+for a part that does not exist with -6. An MTS message changes the tuning the
+part has, which the plugin keeps for the purpose; a part made again starts
+in the default tuning, and a part given another instrument keeps its tuning.
 
 ### Records
 
@@ -171,6 +194,11 @@ timeline in quarter notes, as the DAW's transport counts them. A NaN beat
 means "as soon as possible". Every other byte is the record as the
 browser engine reads it: kind, flags (the accent), part, note, channel,
 velocity, parameter id, value.
+
+A controller record (kind 7: the controller's number in `param`, its value
+from 0 to 1 in `value`, the channel in `channel`) travels as any other, and
+sets a controller of a sampler part (`manguebyte_web::RecordKind::Controller`);
+a plugin that predates it counts it as ignored.
 
 Records for `master.tempo` and `master.beat` are dropped (and counted as
 `overridden`): the DAW's transport sets them, at the frame each block
@@ -217,7 +245,8 @@ the DAW's tempo; then the master limiter's gain reduction in dB.
 the browser engine (-3 unknown instrument, -4 unknown chain bit, -5 every
 part slot taken, -6 no such part, -8 not a sampler, -9 no load under way,
 -10 bad SFZ, -11 bad sample, -12 input too large, -13 the part has
-instruments it has not taken). The bridge adds -200 bad message, -201 not
+instruments it has not taken, -15 the tuning is not valid, -16 the part
+plays drums, which have no tuning). The bridge adds -200 bad message, -201 not
 available over the bridge, -202 busy, -203 no session, -204 stale (a later
 load took over, or the part changed while it loaded).
 
@@ -239,6 +268,7 @@ decoded, measured for loudness normalisation and queued; the summary is
 | 4 part chain | part | the chain bits as the status, -6 if there is no such part |
 | 5 counters | | a status message's body |
 | 6 latency | | `u32` latency in frames, `u32` largest block, `f64` how many seconds ahead of the DAW's position to send events |
+| 7 revision | | `u32` the revision of the engine interface (`ffi::ABI_REVISION`, 1): what the plugin has beyond interface 2 as 0.2.0 had it. A plugin from before the query answers status -201, which is revision 0: none of tunings, controllers or the newer effects. `queryRevision()` in `js/bridge.js` asks, as `revision` |
 
 The parameter descriptions come from a scratch engine with a part of the
 same kind and chain: their ranges, units and defaults are right, but the
@@ -357,6 +387,12 @@ engine renders exactly what the control call would have made it render
 
 ## Integration with Aratu
 
+The protocol stays at version 1 and the engine interface at 2: what this
+document added after 0.2.0 (message 0x14, query 7, chain bits 15 to 22,
+record kind 7, statuses -15 and -16) does not change what a page and a
+plugin of 0.2.0 say to each other, and either side is told by its status
+(or `queryRevision`) what the other lacks.
+
 The Aratu side is Aratu's to write; what it needs:
 
 ```js
@@ -383,8 +419,13 @@ engine.noteOn(0, 36, 1, engine.context.currentTime + 0.1);
 - Show `state` ('connecting', 'open', 'closed', 'error', and `onstate`)
   and offer to reconnect; after `onnotice` code 1, make the parts again.
 - `loadSfz(part, url)` works as it does locally; `paramValue`,
-  `activeVoices`, `effectCurve`, `effectRunning`, `partScope` and
-  `partLevels` reject over the bridge, and `params()` gives defaults.
+  `activeVoices`, `effectCurve`, `effectRunning`, `partScope`,
+  `partLevels`, `keyFrequency` and `partLatency` reject over the bridge,
+  and `params()` gives defaults. `setTuning(part, tuning)` and
+  `setController(part, number, value, time)` work as they do locally, as
+  does every effect by name (`setEffect(part, 'tape', ...)`); the tape
+  delays its part by 411 frames at 48 kHz, which the DAW does not know of.
+  `await engine.queryRevision()` says whether the plugin has them.
 
 ## Limits
 

@@ -159,7 +159,7 @@ pub const ABI_VERSION: u32 = 2;
 ///
 /// - Revision 0: the interface of 0.2.0.
 /// - Revision 1: the effects added to a part's chain after the thirteen of
-///   0.2.0 (bits 15 to 22 of its chain, [`Effect`](crate::Effect) codes 15
+///   0.2.0 (bits 15 to 22 of its chain, [`Effect`] codes 15
 ///   to 22), the part's tuning ([`mb_set_tuning`], [`mb_key_frequency`]),
 ///   the controller record of sampler parts
 ///   ([`RecordKind::Controller`](crate::RecordKind::Controller), code 7)

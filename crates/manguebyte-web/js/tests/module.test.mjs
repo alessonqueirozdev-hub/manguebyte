@@ -99,10 +99,17 @@ test('the module imports nothing and exports the documented functions', { skip: 
     'mb_sfz_abandon',
     'mb_collect',
     'mb_latency_frames',
+    // Added since: effects after the thirteen, tunings, the tape's delay.
+    'mb_abi_revision',
+    'mb_set_tuning',
+    'mb_key_frequency',
+    'mb_part_latency_frames',
   ]) {
     assert.ok(exported.includes(name), name);
   }
+  // Only added: the interface keeps its version, and says how much it has.
   assert.equal(x.mb_abi_version(), 2);
+  assert.equal(x.mb_abi_revision(), 1);
   assert.equal(x.mb_record_size(), 32);
   assert.equal(x.mb_engine_new(1000, 128, 4, 64, 64), 0, 'a bad sample rate makes no engine');
   // Every rate browsers allow for an AudioContext, and no other.

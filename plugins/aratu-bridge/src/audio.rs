@@ -10,6 +10,7 @@
 //! Nothing here allocates, frees, locks or makes a system call.
 
 use manguebyte::dsp::Transport;
+use manguebyte::dsp::Tuning;
 use manguebyte::prelude::AudioBuffer;
 use manguebyte::spsc::{Consumer, Producer};
 use manguebyte_web::{
@@ -48,6 +49,8 @@ pub enum Command {
     Chain(u16, Chain, DetachedStages),
     /// An SFZ instrument for a sampler part, and the request to answer.
     Sfz(u16, DetachedSfz, u32),
+    /// A tuning for a part, boxed because it is large.
+    Tuning(u16, Box<Tuning>),
     /// Every note let go, every waiting event dropped.
     Panic,
 }
@@ -85,6 +88,7 @@ pub fn status_of(error: HandoffError) -> i32 {
         HandoffError::Engine(EngineError::NoSuchPart(_)) => ffi::status::NO_SUCH_PART,
         HandoffError::Engine(EngineError::NotASampler(_)) => ffi::status::NOT_A_SAMPLER,
         HandoffError::Engine(EngineError::LoaderFull(_)) => ffi::status::LOADER_FULL,
+        HandoffError::Engine(EngineError::NotTunable(_)) => ffi::status::NOT_TUNABLE,
         HandoffError::Engine(EngineError::InvalidConfig(_)) => ffi::status::INVALID_CONFIG,
         _ => protocol::status::STALE,
     }
@@ -246,6 +250,10 @@ impl Audio {
                 self.engine.set_chain_from(*part, *chain, stages)
             }
             Command::Sfz(part, slot, _) => self.engine.give_sfz(*part, slot),
+            Command::Tuning(part, tuning) => self
+                .engine
+                .set_tuning(*part, tuning)
+                .map_err(HandoffError::from),
             Command::Panic => {
                 self.all_notes_off(self.base());
                 self.clear_stores();

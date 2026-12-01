@@ -20,9 +20,10 @@
 //! units. The kinds are
 //! listed in [`RecordKind`] with their codes: note on 1, note off 2, param 3,
 //! choke 4 (the part's notes stop at once), all notes off 5 (the part
-//! releases every note) and cancel 6 (the part's events from the record's
+//! releases every note), cancel 6 (the part's events from the record's
 //! frame on are dropped, and its notes fade out; see
-//! [Playing live](#playing-live)). A record with an unknown kind or a field
+//! [Playing live](#playing-live)) and controller 7 (a sampler part's
+//! controller, see [Controllers](#controllers)). A record with an unknown kind or a field
 //! out of range is ignored, never a panic; [`EventRecord::decode`] gives the
 //! rules.
 //!
@@ -206,9 +207,21 @@
 //! # Effects
 //!
 //! A part's [`Chain`] says which [`Effect`]s it has: high-pass, low-pass,
-//! EQ, drive, bitcrush, compressor, chorus, flanger, phaser, tremolo,
-//! auto-pan, delay and reverb, which always run in that order
-//! ([`Effect::PART_ORDER`]). An effect in the chain has its memory and its
+//! formant, EQ, drive, tape, bitcrush, ring modulator, frequency shifter,
+//! transient shaper, compressor, multiband compressor, chorus, flanger,
+//! phaser, tremolo, auto-pan, widener, delay, granular delay and reverb,
+//! which always run in that order ([`Effect::PART_ORDER`]); the eight
+//! between them that 0.2.0 did not have are `manguebyte-dsp`'s
+//! [`FormantFilter`](manguebyte_dsp::FormantFilter),
+//! [`TapeSaturation`](manguebyte_dsp::TapeSaturation),
+//! [`RingModulator`](manguebyte_dsp::RingModulator),
+//! [`FrequencyShifter`](manguebyte_dsp::FrequencyShifter),
+//! [`TransientShaper`](manguebyte_dsp::TransientShaper),
+//! [`MultibandCompressor`](manguebyte_dsp::MultibandCompressor),
+//! [`StereoWidener`](manguebyte_dsp::StereoWidener) and
+//! [`GranularDelay`](manguebyte_dsp::GranularDelay). The tape delays its
+//! part ([`Engine::part_latency_frames`]); the vocoder is not a stage, a
+//! chain having one signal and a vocoder needing two. An effect in the chain has its memory and its
 //! parameters (`"delay.time"`, listed in [`ids`]); its switch, a parameter
 //! like any other (`"delay.on"`), switches it on and off on an exact
 //! frame. An effect not in the chain, or switched off and done fading,
@@ -306,7 +319,10 @@
 //! an existing reader or writer would get wrong is a change to
 //! [`ffi::ABI_VERSION`] (now 2) and must be agreed with Aratu. The flags
 //! byte was such a compatible change: it was padding written as 0, which
-//! still means no flag, and an engine from before it ignores it.
+//! still means no flag, and an engine from before it ignores it; so is
+//! kind 7, which an engine from before it ignores as it does any kind it
+//! does not know. What is added without changing what existed moves
+//! [`ffi::ABI_REVISION`] (now 1), not the version.
 //! `tests/record.rs`, `tests/ring.rs` and `js/tests/ring.test.mjs` pin them,
 //! the last two against the same golden bytes.
 //!
@@ -316,17 +332,17 @@
 //! | Bytes  | Field      | Type | Meaning |
 //! |--------|------------|------|---------|
 //! | 0..8   | `frame`    | u64  | the frame the event lands on, counted from the engine's first |
-//! | 8      | `kind`     | u8   | 1 note on, 2 note off, 3 param, 4 choke, 5 all notes off, 6 cancel |
+//! | 8      | `kind`     | u8   | 1 note on, 2 note off, 3 param, 4 choke, 5 all notes off, 6 cancel, 7 controller |
 //! | 9      | `flags`    | u8   | bit 0 accent (note on); bits 1 to 7 reserved: written as 0, ignored |
 //! | 10..12 | `part`     | u16  | the part the event is for |
 //! | 12     | `note`     | u8   | MIDI note, 0 to 127 (note on and note off) |
-//! | 13     | `channel`  | u8   | MIDI channel, 0 to 15 (note on and note off) |
+//! | 13     | `channel`  | u8   | MIDI channel, 0 to 15 (note on, note off and controller) |
 //! | 14..16 | padding    |      | written as 0, never read |
 //! | 16..20 | `velocity` | f32  | 0 to 1 (note on); 0 is a note off |
-//! | 20..24 | `param`    | u32  | a [`ParamId`]: the 32-bit FNV-1a hash of the parameter's identifier (param) |
-//! | 24..32 | `value`    | f64  | the parameter's new value in its own units, finite (param) |
+//! | 20..24 | `param`    | u32  | a [`ParamId`]: the 32-bit FNV-1a hash of the parameter's identifier (param); the controller's number, 0 to 511 (controller) |
+//! | 24..32 | `value`    | f64  | the parameter's new value in its own units, finite (param); the controller's value, 0 to 1 (controller) |
 //!
-//! Code 0 and codes above 6 are not kinds. A record with an unknown kind,
+//! Code 0 and codes above 7 are not kinds. A record with an unknown kind,
 //! or with a field its kind uses out of range, is ignored and counted
 //! ([`EventRecord::decode`]); fields a kind does not use may hold anything.
 //!
@@ -392,6 +408,30 @@
 //! files between render quanta, a file or so at a time, so that loading
 //! never holds up the sound; the crate's README explains that choice.
 //!
+//! # Controllers
+//!
+//! A [`RecordKind::Controller`] record ([`EventRecord::controller`]) sets
+//! one of the 512 controllers of a sampler part, the values its SFZ
+//! instrument's `<opcode>_onccN` opcodes read (the region's filter and
+//! volume, the envelopes' times), at full precision, on the frame it names:
+//! the value moves there over 10 ms, a note that starts meanwhile starting
+//! with the value it has then. The pedal and the channel mode messages
+//! (controllers 64 and 120 to 127) do what MIDI says on the record's
+//! `channel`. A part that plays no SFZ instrument leaves the record
+//! unrouted. `tests/controllers.rs`.
+//!
+//! # Tuning
+//!
+//! [`Engine::set_tuning`] makes a part play in a
+//! [`manguebyte_dsp::tuning::Tuning`] (equal divisions of the octave or of
+//! another period, a named temperament, a Scala scale with a keyboard
+//! mapping, an MTS message; the usual 12 steps with A4 at 440 Hz is every
+//! key's own number to the bit): notes that start afterwards take their keys'
+//! pitches from it, and keys it leaves unmapped do not sound. It reaches the
+//! synth, every instrument of `manguebyte-dsp` but the drums, and the
+//! samplers. [`tune::decode`] makes one from the bytes a page sends
+//! (`encodeTuning` in `js/engine.js`, `mb_set_tuning`). `tests/tuning.rs`.
+//!
 //! # Real time
 //!
 //! [`Engine::push`], [`Engine::push_bytes`], [`Engine::admit_bytes`],
@@ -403,7 +443,9 @@
 //! WebAssembly, where the reverbs, the delay and the organ's speaker are
 //! put to sleep in silence instead, and the master bus comes to rest).
 //! `tests/realtime.rs` checks the first part of that with a counting
-//! allocator, with every kind of instrument playing and every effect on.
+//! allocator, with every kind of instrument playing and every effect on,
+//! and that [`Engine::set_tuning`] and the controller records allocate
+//! nothing either.
 
 #![deny(unsafe_code)]
 

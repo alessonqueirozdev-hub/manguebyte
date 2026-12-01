@@ -17,6 +17,9 @@ use common::*;
 use manguebyte_dsp::{ProcessSpec, Processor, TapeSaturation};
 use manguebyte_web::{Chain, Effect, Engine, EventRecord, InstrumentKind, Visual, ids};
 
+/// A setting moved on a frame: the frame, the parameter and the value.
+type Sweep = (u64, &'static str, f64);
+
 /// The effects added after 0.2.0, in the order of their codes.
 const ADDED: [Effect; 8] = [
     Effect::Formant,
@@ -645,7 +648,7 @@ fn the_granular_delay_plays_what_came_before_in_grains() {
 /// gains, of the formant filter's vowel, of the crossover and the others.
 #[test]
 fn every_added_effect_is_the_same_in_every_quantum_as_its_settings_move() {
-    let sweeps: [(Effect, &[(u64, &str, f64)]); 8] = [
+    let sweeps: [(Effect, &[Sweep]); 8] = [
         (
             Effect::Formant,
             &[

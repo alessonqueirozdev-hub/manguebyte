@@ -13,9 +13,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use manguebyte::spsc::{Consumer, Producer};
+use manguebyte_web::manguebyte_dsp::Tuning;
 use manguebyte_web::{
     Chain, DetachedInstrument, DetachedPart, DetachedSfz, DetachedStages, Engine, EngineConfig,
-    InstrumentKind, RecordKind, SfzInstrument, SfzLoad, drum_map_json, ffi,
+    InstrumentKind, RecordKind, SfzInstrument, SfzLoad, drum_map_json, ffi, tune,
 };
 
 use crate::audio::{Command, FromAudio, MASTER_BEAT, MASTER_TEMPO, ToAudio};
@@ -103,6 +104,9 @@ pub fn spawn(
 #[derive(Debug, Default)]
 struct Shadow {
     parts: BTreeMap<u16, ShadowPart>,
+    /// The tuning of each part that has been given one: what an MTS message
+    /// changes. A part not here plays in the default tuning.
+    tunings: BTreeMap<u16, Box<Tuning>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -479,6 +483,7 @@ impl Server {
                 let status = self.control(header.kind, body);
                 self.reply(request, status, &[]);
             }
+            page::SET_TUNING => self.tuning(request, body),
             page::SFZ_BEGIN | page::SFZ_FILE | page::SFZ_FINISH | page::SFZ_ABANDON => {
                 self.sfz(header.kind, request, body);
             }
@@ -589,6 +594,45 @@ impl Server {
         }
     }
 
+    /// A tuning for a part: made here, off the audio thread, from the
+    /// message, and queued boxed. The part's tuning, which an MTS message
+    /// changes, is what the shadow holds.
+    fn tuning(&mut self, request: u32, body: &[u8]) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        let Some(part) = protocol::u16_at(body, 0) else {
+            self.reply(request, status::BAD_MESSAGE, &[]);
+            return;
+        };
+        let shadow = &mut session.shadow;
+        let Some(entry) = shadow.parts.get(&part) else {
+            self.reply(request, ffi::status::NO_SUCH_PART, &[]);
+            return;
+        };
+        if !entry.kind.is_tunable() {
+            self.reply(request, ffi::status::NOT_TUNABLE, &[]);
+            return;
+        }
+        let message = body.get(4..).unwrap_or(&[]);
+        let default = Tuning::default();
+        let current = shadow.tunings.get(&part).map_or(&default, |boxed| &**boxed);
+        let tuning = match tune::decode(message, current) {
+            Ok(tuning) => Box::new(tuning),
+            Err(error) => {
+                self.reply(
+                    request,
+                    ffi::status::BAD_TUNING,
+                    error.to_string().as_bytes(),
+                );
+                return;
+            }
+        };
+        shadow.tunings.insert(part, tuning.clone());
+        self.queue(ToAudio::Command(Box::new(Command::Tuning(part, tuning))));
+        self.reply(request, status::OK, &[]);
+    }
+
     /// A control call: checked against the shadow, made, and queued.
     fn control(&mut self, kind: u8, body: &[u8]) -> i32 {
         let Some(session) = self.session.as_mut() else {
@@ -617,6 +661,7 @@ impl Server {
                 let Ok(slot) = DetachedPart::new(&config, part, kind, chain) else {
                     return ffi::status::INVALID_CONFIG;
                 };
+                shadow.tunings.remove(&part);
                 shadow.parts.insert(
                     part,
                     ShadowPart {
@@ -649,6 +694,7 @@ impl Server {
                 if shadow.parts.remove(&part).is_none() {
                     return ffi::status::NO_SUCH_PART;
                 }
+                shadow.tunings.remove(&part);
                 Command::Detach(part, DetachedPart::empty())
             }
             _ => {
@@ -820,6 +866,7 @@ impl Server {
                 payload.extend_from_slice(&ahead.to_le_bytes());
                 (status::OK, payload)
             }
+            query::REVISION => (status::OK, ffi::ABI_REVISION.to_le_bytes().to_vec()),
             _ => (status::UNSUPPORTED, Vec::new()),
         };
         self.reply(request, code, &payload);

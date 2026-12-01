@@ -282,10 +282,7 @@ fn a_key_a_mapping_leaves_out_does_not_sound() {
         );
         let (left, _) = render(&mut engine, 6_000, 128);
         assert!(peak(&left) > 1e-3, "{kind:?}: key 62 is mapped");
-        assert_eq!(
-            engine.active_voices(0),
-            Some(if kind.is_sampler() { 1 } else { 1 })
-        );
+        assert_eq!(engine.active_voices(0), Some(1));
     }
     // Only the unmapped key: silence.
     let mut engine = engine_with(InstrumentKind::Synth, Chain::NONE);
@@ -632,4 +629,84 @@ fn the_tuning_is_the_same_in_every_quantum() {
     for quantum in [64, 333, 512] {
         assert_eq!(render_in(quantum), reference, "quanta of {quantum}");
     }
+}
+
+/// The messages `js/engine.js` writes (`encodeTuning`) are the ones this
+/// side writes and reads: the same bytes, from `js/tests/fixtures`.
+#[test]
+fn the_golden_messages_are_what_both_sides_write() {
+    let golden = include_str!("../js/tests/fixtures/tuning-golden.hex");
+    let scl: &[u8] = b"! a\nx\n 1\n 2/1\n";
+    let kbm: &[u8] = b"2\n0\n127\n60\n60\n261.625565\n1\n0\nx\n";
+    let sysex = [
+        0xF0, 0x7F, 0x7F, 0x08, 0x02, 0x00, 0x01, 69, 69, 0x40, 0x00, 0xF7,
+    ];
+    let written: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "equal_19",
+            TuningSpec::Equal {
+                divisions: 19,
+                period_cents: 1_200.0,
+            }
+            .encode(Reference::default()),
+        ),
+        (
+            "equal_13_tritave",
+            TuningSpec::Equal {
+                divisions: 13,
+                period_cents: 1_901.955,
+            }
+            .encode(Reference {
+                key: 60,
+                hz: 261.6,
+                transpose: -1,
+                detune_cents: 5.0,
+            }),
+        ),
+        (
+            "werckmeister_iii_on_d_at_415",
+            TuningSpec::Temperament {
+                temperament: 3,
+                key: 2,
+            }
+            .encode(Reference {
+                hz: 415.0,
+                ..Reference::default()
+            }),
+        ),
+        (
+            "scala_with_mapping",
+            TuningSpec::Scala {
+                scl,
+                kbm: Some(kbm),
+            }
+            .encode(Reference::default()),
+        ),
+        (
+            "scala_alone",
+            TuningSpec::Scala { scl, kbm: None }.encode(Reference::default()),
+        ),
+        ("mts", TuningSpec::Mts(&sysex).encode(Reference::default())),
+    ];
+    let mut seen = 0;
+    for line in golden
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.is_empty())
+    {
+        let (name, hex) = line.split_once(' ').unwrap();
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+            .collect();
+        seen += 1;
+        if name == "default" {
+            assert_eq!(bytes, [0]);
+            assert_eq!(tune::decode(&bytes, &equal(19)).unwrap(), Tuning::default());
+            continue;
+        }
+        let (_, ours) = written.iter().find(|(own, _)| *own == name).unwrap();
+        assert_eq!(&bytes, ours, "{name}");
+        assert!(tune::decode(&bytes, &Tuning::default()).is_ok(), "{name}");
+    }
+    assert_eq!(seen, written.len() + 1);
 }

@@ -323,7 +323,7 @@ impl SampledInstrument {
                 }),
             });
         }
-        if controller < 120 || controller >= 128 {
+        if !(120..128).contains(&controller) {
             self.sampler.set_controller(controller, value as f32, 0);
             // Rendering no frames puts the change in place now, ahead of the
             // events on this frame that follow.

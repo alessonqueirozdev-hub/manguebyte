@@ -22,7 +22,7 @@
 //! | formant filter | three [`SvfResponse`] band-passes at the vowel's formants, added as the filter adds them |
 //! | tape | [`TapeSaturation::curve`](manguebyte_dsp::TapeSaturation::curve), the bend before the emphasis and the transport, with the mix |
 //! | ring modulator | one cycle of the gain, the dry signal and the cosine carrier by the mix |
-//! | frequency shifter | where each frequency goes, `|f + shift|` |
+//! | frequency shifter | where each frequency goes, the absolute value of `f + shift` |
 //! | transient shaper | [`TransientShaper`](manguebyte_dsp::TransientShaper)'s gain over a hit that dies away |
 //! | three-band compressor | the [`CrossoverResponse`] bands, each turned down by what [`Compressor`] settles at for a steady full-scale sine and up by its make-up |
 //! | widener | the side's gain: the width, above the bass-mono crossover while that is on |
