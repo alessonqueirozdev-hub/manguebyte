@@ -44,10 +44,31 @@ impl Backend {
     /// Whether an editor can be put inside a parent of kind `api`.
     pub(crate) fn supports(self, api: WindowApi) -> bool {
         match self {
-            Backend::Native => cfg!(windows) && api == WindowApi::Win32,
+            Backend::Native => match api {
+                WindowApi::Win32 => cfg!(windows),
+                WindowApi::X11 => cfg!(target_os = "linux"),
+                _ => false,
+            },
             Backend::Headless => true,
         }
     }
+}
+
+/// Makes sure the host gives `window` timers, which the frames run on.
+///
+/// An X11 window's timers are the host's. A host may watch the window's
+/// connection and offer no timers; an editor there would answer input and
+/// never show it, nor anything else that changes.
+fn require_timers(window: &Window) -> Result<(), EditorError> {
+    window
+        .set_timer(FRAME_TIMER, FRAME_PERIOD_MS)
+        .map_err(|_| {
+            EditorError::Platform(
+                "the editor draws on the host's timers, and the host gives none".into(),
+            )
+        })?;
+    window.kill_timer(FRAME_TIMER);
+    Ok(())
 }
 
 /// Where an editor's time comes from.
@@ -238,6 +259,7 @@ fn physical(size: HostSize) -> PhysicalSize {
 pub(crate) fn editor_error(error: WindowError) -> EditorError {
     match error {
         WindowError::Unsupported(api) => EditorError::Unsupported(api),
+        WindowError::NoHostLoop => EditorError::NoHostLoop,
         other => EditorError::Platform(other.to_string()),
     }
 }
@@ -1041,10 +1063,15 @@ pub(crate) fn open_window(
     let glue = Glue::new(&shared);
     #[cfg_attr(not(feature = "headless"), allow(unused_variables))]
     let (window, headless) = match backend {
-        Backend::Native => (
-            Window::open(parent, options, glue).map_err(editor_error)?,
-            None,
-        ),
+        Backend::Native => {
+            // The context is how an X11 window reaches the host's loop.
+            let window = Window::open_with_context(parent, options, &context, glue)
+                .map_err(editor_error)?;
+            if parent.api() == WindowApi::X11 {
+                require_timers(&window)?;
+            }
+            (window, None)
+        }
         Backend::Headless => {
             let (window, headless) = Window::headless(options, glue).map_err(editor_error)?;
             (window, Some(headless))
@@ -1129,10 +1156,21 @@ mod tests {
     }
 
     #[test]
-    fn the_native_backend_takes_win32_parents_on_windows_only() {
+    fn a_host_without_a_loop_is_said_so() {
+        assert_eq!(
+            editor_error(WindowError::NoHostLoop),
+            EditorError::NoHostLoop
+        );
+    }
+
+    #[test]
+    fn the_native_backend_takes_each_systems_own_parents() {
         assert_eq!(Backend::Native.supports(WindowApi::Win32), cfg!(windows));
         assert!(!Backend::Native.supports(WindowApi::Cocoa));
-        assert!(!Backend::Native.supports(WindowApi::X11));
+        assert_eq!(
+            Backend::Native.supports(WindowApi::X11),
+            cfg!(target_os = "linux")
+        );
         for api in [WindowApi::Win32, WindowApi::Cocoa, WindowApi::X11] {
             assert!(Backend::Headless.supports(api));
         }
