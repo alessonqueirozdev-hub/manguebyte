@@ -60,14 +60,19 @@ fn size_hints(
 }
 
 /// The value of `WM_CLASS` for a program named `name`: the name, and the
-/// name with a capital, each ended by a NUL.
+/// name with a capital, each ended by a NUL. The property is of type
+/// `STRING`, which is Latin-1: a character beyond it is a question mark.
 fn class_of(name: &str) -> Vec<u8> {
     let name = name.split('\0').next().unwrap_or_default();
     let mut class = name.to_owned();
     if let Some(first) = class.get_mut(..1) {
         first.make_ascii_uppercase();
     }
-    [name.as_bytes(), b"\0", class.as_bytes(), b"\0"].concat()
+    let mut value = to_latin1(name);
+    value.push(0);
+    value.extend(to_latin1(&class));
+    value.push(0);
+    value
 }
 
 /// The running program's name, which tells its windows from others'.
@@ -449,7 +454,10 @@ mod tests {
     #[test]
     fn the_class_is_the_programs_name() {
         assert_eq!(class_of("caecilia"), b"caecilia\0Caecilia\0");
-        assert_eq!(class_of("órgão"), "órgão\0órgão\0".as_bytes());
+        // Latin-1, as the property's type says, and a question mark for
+        // what Latin-1 lacks.
+        assert_eq!(class_of("órgão"), b"\xF3rg\xE3o\0\xF3rg\xE3o\0");
+        assert_eq!(class_of("♪a"), b"?a\0?a\0");
         assert_eq!(class_of(""), b"\0\0");
         assert_eq!(class_of("a\0b"), b"a\0A\0");
     }

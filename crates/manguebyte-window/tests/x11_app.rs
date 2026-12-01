@@ -96,8 +96,10 @@ fn run_until(app: &App, what: &str, mut done: impl FnMut() -> bool + 'static) {
         std::panic::resume_unwind(panic);
     }
     let ran = ran.expect("the loop runs");
+    // The end of the last window is no success here: the tests that wait
+    // for it run the loop themselves and check how it ended.
     assert!(
-        reached.get() || ran == RunEnd::LastWindowClosed,
+        reached.get(),
         "no {what} before the loop ended with {ran:?}"
     );
 }
@@ -1975,7 +1977,8 @@ fn a_drop_waits_for_slow_data_and_a_lost_source_leaves() {
         heard(tested.take()),
         [Heard::Enter(10, 20), Heard::Drop(10, 20)]
     );
-    source.told.borrow_mut().clear();
+    // The drop was the source's last word: no status comes after it.
+    assert_eq!(source.told.borrow().len(), 0, "a status after the drop");
 
     // The source goes in the middle of a drag.
     source.enter(id);
@@ -2000,4 +2003,29 @@ fn a_drop_waits_for_slow_data_and_a_lost_source_leaves() {
     source.serve();
     assert_eq!(heard(deaf.take()), []);
     assert_eq!(source.told.take(), [] as [[u32; 5]; 0]);
+}
+
+#[test]
+#[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
+fn a_dropped_drag_that_is_given_up_is_finished_as_refused() {
+    let _serial = serial();
+    let app = App::new().expect("an X server");
+    let tested = open(&app, options("Given up", 200.0, 100.0).with_file_drops());
+    tested.painted(&app);
+    let id = tested.id();
+    let source = Source::new(vec![(
+        Other::new().atoms.UTF8_STRING,
+        Some(b"late".to_vec()),
+    )]);
+    let a = source.other.atoms;
+    source.holds.set(true);
+    source.enter(id);
+    source.position(id, 10, 20, a.XdndActionCopy);
+    source.drop_on(id);
+    source.run_until(&app, "the request", |s| !s.held.borrow().is_empty());
+    // A new drag begins before the data of the dropped one has come: the
+    // source is owed an answer, and it is a refusal.
+    source.enter(id);
+    assert_eq!(source.finish(&app), [id, 0, 0, 0, 0]);
+    assert_eq!(heard(tested.take()), []);
 }

@@ -53,10 +53,16 @@ enum Kind {
 /// The drag over a window, from the source's first word to its last.
 pub(super) struct Drag {
     source: u32,
+    /// The window the drag is over. Kept here, as the window's own id is
+    /// gone once it has closed, and the source is still owed its answers.
+    window: u32,
     /// What is still to be asked for.
     wanted: VecDeque<(Kind, Atom)>,
     /// The request under way.
     asking: Option<(Kind, Atom, Incoming)>,
+    /// The time the request under way was made with, which the source
+    /// gives back in its answer.
+    asked_at: u32,
     data: DragData,
     /// Whether the data has been asked for.
     asked: bool,
@@ -195,12 +201,15 @@ impl X11Platform {
             }
             self.keep_drag(inner, top, drag);
         } else if message.type_ == atoms.XdndLeave {
-            self.drag_left(inner, drag);
+            self.drag_left(inner, top, drag);
         } else if message.type_ == atoms.XdndDrop {
             if drag.told {
                 self.dropped(inner, top, drag);
             } else if drag.asked {
                 drag.dropped = true;
+                // The source's last word is its drop: a status now would
+                // come after it.
+                drag.owes_status = false;
                 self.keep_drag(inner, top, drag);
             } else {
                 // A drop with no position before it was never anywhere.
@@ -216,7 +225,7 @@ impl X11Platform {
         let [source, flags, first, second, third] = data;
         // An enter with no leave before it: the old drag is over.
         if let Some(old) = self.take_drag(top, |_| true) {
-            self.drag_left(inner, old);
+            self.drag_left(inner, top, old);
         }
         let version = flags >> 24;
         let Some(window) = self.id() else { return };
@@ -253,8 +262,10 @@ impl X11Platform {
         let _ = self.connection.change_window_attributes(source, &watch);
         *top.drag.borrow_mut() = Some(Drag {
             source,
+            window,
             wanted: wanted(atoms, &types),
             asking: None,
+            asked_at: 0,
             data: DragData::default(),
             asked: false,
             told: false,
@@ -307,6 +318,7 @@ impl X11Platform {
                 .convert_selection(window, atoms.XdndSelection, target, property, time)
                 .is_ok();
             if asked {
+                drag.asked_at = time;
                 let incoming = Incoming::new(window, property, atoms.INCR, limit);
                 drag.asking = Some((kind, target, incoming));
                 let _ = self.connection.flush();
@@ -341,8 +353,13 @@ impl X11Platform {
         if notify.selection != top.clipboard.atoms.XdndSelection {
             return;
         }
+        // An answer to a request of an earlier drag, late, is not this
+        // drag's: it carries the time of its own request back. A request
+        // made at `CurrentTime` (0) may be answered with the server's.
         let asked = |drag: &Drag| {
-            drag.asking
+            let time = drag.asked_at == 0 || drag.asked_at == notify.time;
+            time && drag
+                .asking
                 .as_ref()
                 .is_some_and(|(_, target, _)| *target == notify.target)
         };
@@ -419,11 +436,20 @@ impl X11Platform {
     }
 
     /// The drag left the window, or its source is gone.
-    fn drag_left(&self, inner: &Inner, drag: Drag) {
+    fn drag_left(&self, inner: &Inner, top: &TopLevel, drag: Drag) {
         if drag.told {
             inner.drag(RawDrag::Leave);
         }
-        self.forget(&drag);
+        self.abandon(top, &drag);
+    }
+
+    /// The drag ends with no answer from the window: a source that dropped
+    /// it is told that nothing was taken, and no longer listened to.
+    fn abandon(&self, top: &TopLevel, drag: &Drag) {
+        if drag.dropped {
+            self.send_finished(top, drag, false);
+        }
+        self.forget(drag);
     }
 
     /// The window `gone` was destroyed: if it is the drag's source, the
@@ -451,6 +477,8 @@ impl X11Platform {
         // The handler may have closed the window.
         if inner.is_open() {
             *top.drag.borrow_mut() = Some(drag);
+        } else {
+            self.abandon(top, &drag);
         }
     }
 
@@ -474,7 +502,7 @@ impl X11Platform {
     }
 
     fn send_status(&self, top: &TopLevel, drag: &Drag) {
-        let Some(window) = self.id() else { return };
+        let window = drag.window;
         // The second flag asks for positions wherever the pointer goes, as
         // the answer may differ from one pixel to the next.
         let flags = u32::from(drag.taken) | 2;
@@ -484,7 +512,7 @@ impl X11Platform {
     }
 
     fn send_finished(&self, top: &TopLevel, drag: &Drag, accepted: bool) {
-        let Some(window) = self.id() else { return };
+        let window = drag.window;
         let action = Self::action(top, drag, accepted);
         let data = [window, u32::from(accepted), action, 0, 0];
         self.tell_source(drag, top.clipboard.atoms.XdndFinished, data);
