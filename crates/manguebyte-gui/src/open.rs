@@ -1065,8 +1065,8 @@ pub(crate) fn open_window(
     let (window, headless) = match backend {
         Backend::Native => {
             // The context is how an X11 window reaches the host's loop.
-            let window = Window::open_with_context(parent, options, &context, glue)
-                .map_err(editor_error)?;
+            let window =
+                Window::open_with_context(parent, options, &context, glue).map_err(editor_error)?;
             if parent.api() == WindowApi::X11 {
                 require_timers(&window)?;
             }

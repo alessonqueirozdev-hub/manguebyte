@@ -17,8 +17,9 @@
 //! `clap_editor_calls.rs` checks those with a plugin written for the
 //! purpose.
 //!
-//! Elsewhere neither editor can go inside a window the system has, and the
-//! test checks that a Win32 window is refused cleanly.
+//! Elsewhere neither editor can go inside a Win32 window, and the test
+//! checks that one is refused cleanly. On Linux they go inside X11 windows:
+//! `x11_editors.rs` opens them on a virtual X server.
 //!
 //! Not under Miri, which cannot load a shared library.
 #![cfg(all(feature = "clap", not(miri)))]
@@ -45,19 +46,29 @@ fn library(crate_name: &str) -> ClapLibrary {
 fn an_editor_is_offered_where_it_can_be_shown() {
     for (crate_name, id, _) in PLUGINS {
         let mut plugin = library(crate_name).create(id).unwrap();
-        // The framework's editors live in Win32 windows, and in no other
-        // kind yet.
-        assert_eq!(plugin.has_editor(), cfg!(windows), "{id}");
-        for parent in [
-            ParentWindow::cocoa(0x7000).unwrap(),
-            ParentWindow::x11(0x0040_0001).unwrap(),
-        ] {
-            assert_eq!(
-                plugin.open_editor(parent, None),
-                Err(ClapError::EditorApiUnsupported(parent.api())),
-                "{id}"
-            );
-        }
+        // The framework's editors live in Win32 windows on Windows and in
+        // X11 windows on Linux, and in no other kind yet.
+        assert_eq!(
+            plugin.has_editor(),
+            cfg!(any(windows, target_os = "linux")),
+            "{id}"
+        );
+        let cocoa = ParentWindow::cocoa(0x7000).unwrap();
+        assert_eq!(
+            plugin.open_editor(cocoa, None),
+            Err(ClapError::EditorApiUnsupported(WindowApi::Cocoa)),
+            "{id}"
+        );
+        // A number that is no window of any server: on Linux the plugin
+        // takes the kind of window and refuses this one, and leaves
+        // nothing open.
+        let x11 = ParentWindow::x11(0x0040_0001).unwrap();
+        let expected = if cfg!(target_os = "linux") {
+            ClapError::EditorRefused("set_parent")
+        } else {
+            ClapError::EditorApiUnsupported(WindowApi::X11)
+        };
+        assert_eq!(plugin.open_editor(x11, None), Err(expected), "{id}");
         if !cfg!(windows) {
             let win32 = ParentWindow::win32(0x1234).unwrap();
             assert_eq!(

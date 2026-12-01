@@ -536,9 +536,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # libasound2-dev: the editors' tests build the framework's host and
+      # the glue's test dependencies, which bring the device backend.
       - name: Install Xvfb
         timeout-minutes: 10
-        run: sudo apt-get update && sudo apt-get install -y xvfb xauth
+        run: sudo apt-get update && sudo apt-get install -y xvfb xauth libasound2-dev
       - run: cargo test -p manguebyte-window --test x11 --no-run
       # Real child windows in a parent window on a virtual X server: pictures
       # presented and read back with GetImage, input injected with XTEST,
@@ -550,6 +552,21 @@ jobs:
         run: >-
           xvfb-run -a -s "-screen 0 2560x2560x24"
           cargo test -p manguebyte-window --test x11 -- --ignored
+      # The framework's own editors, hosted through CLAP and VST 3 by
+      # `manguebyte-host` with the test as the application's loop (ADR 0028,
+      # part 3): pictures read back, a drag injected, editors opened and
+      # closed many times, two plugin binaries in one process, and hosts
+      # that give the editor no loop to run from.
+      - name: Open the plugins' editors under Xvfb
+        timeout-minutes: 20
+        run: >-
+          xvfb-run -a -s "-screen 0 2560x2560x24"
+          cargo test -p manguebyte-host --test x11_editors -- --ignored --test-threads 1
+      - name: Refuse hosts with no loop under Xvfb
+        timeout-minutes: 10
+        run: >-
+          xvfb-run -a
+          cargo test -p manguebyte-gui --test x11_hosts -- --include-ignored
 
   layering:
     name: Layering

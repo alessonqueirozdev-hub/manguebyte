@@ -108,6 +108,25 @@ refused; with neither, no window opens. One extension is used, XKB, so that
 a held key's repeats are told apart and a new keyboard map is heard of. The
 window has to itself a connection to the server `DISPLAY` names.
 
+**Part 3, editors in hosts on Linux.** Both wrappers already offered the
+host's loop to the editor contract (CLAP `timer-support` and
+`posix-fd-support`, VST 3 `IRunLoop` queried from the `IPlugFrame`), so what
+changed is `manguebyte-gui`: its editor supports X11 parents on Linux and
+opens its window with `Window::open_with_context`. Its frames run on a timer
+of the window's, which on X11 is the host's, so an editor is also refused a
+host that watches descriptors and gives no timers (`EditorError::Platform`),
+as one that offers neither is (`EditorError::NoHostLoop`). The CLAP and VST 3
+wrappers answer a refused editor with `set_parent` and `attached` failing,
+leaving nothing registered. `manguebyte-host` needed no change to its API:
+it keeps the editor's timers for `pump` and lists its descriptors for the
+application's loop, which `tests/x11_editors.rs` plays with `poll`. That test
+hosts the example plugins' libraries through both formats on `Xvfb`, reads
+the pixels back with `GetImage`, injects a drag with XTEST and follows it to
+the hosted processor, opens, closes and reopens editors, and runs two plugin
+binaries in one process; `manguebyte-gui/tests/x11_hosts.rs` offers the
+wrappers hosts with no loop. No DAW was tried, and the window does not speak
+XEmbed.
+
 ## Consequences
 
 - Two dependencies arrive, each on one platform only, and each from a family
