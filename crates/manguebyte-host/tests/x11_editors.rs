@@ -72,8 +72,10 @@ use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
 /// The two plugins: the crate that builds each, its id, and its editor's
-/// size at scale 1, written out (naming either plugin crate's constants
-/// would link its exported entry points into this executable).
+/// size at scale 1, written out. Only Mangue Duck's crate is linked into
+/// this executable (for the picture its editor draws with no window): two
+/// plugin crates in one executable would clash on their exported entry
+/// points, so Mangue Pluck's constants are not named.
 const PLUGINS: [(&str, &str, (u32, u32)); 2] = [
     ("mangue_pluck", "org.manguebyte.pluck", (520, 160)),
     ("mangue_duck", "org.manguebyte.duck", (440, 210)),

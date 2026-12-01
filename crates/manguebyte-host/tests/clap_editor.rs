@@ -59,10 +59,11 @@ fn an_editor_is_offered_where_it_can_be_shown() {
             Err(ClapError::EditorApiUnsupported(WindowApi::Cocoa)),
             "{id}"
         );
-        // A number that is no window of any server: on Linux the plugin
-        // takes the kind of window and refuses this one, and leaves
-        // nothing open.
-        let x11 = ParentWindow::x11(0x0040_0001).unwrap();
+        // A number that is no window of any server: the protocol keeps the
+        // three highest bits of an id clear, so no resource has this one,
+        // whatever server the machine has. On Linux the plugin takes the
+        // kind of window and refuses this one, and leaves nothing open.
+        let x11 = ParentWindow::x11(0xE000_0001).unwrap();
         let expected = if cfg!(target_os = "linux") {
             ClapError::EditorRefused("set_parent")
         } else {

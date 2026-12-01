@@ -542,6 +542,8 @@ jobs:
         timeout-minutes: 10
         run: sudo apt-get update && sudo apt-get install -y xvfb xauth libasound2-dev
       - run: cargo test -p manguebyte-window --test x11 --no-run
+      - run: cargo test -p manguebyte-host --test x11_editors --no-run
+      - run: cargo test -p manguebyte-gui --test x11_hosts --no-run
       # Real child windows in a parent window on a virtual X server: pictures
       # presented and read back with GetImage, input injected with XTEST,
       # and the host's loop played by the test (ADR 0028, decision 5). The
