@@ -593,9 +593,25 @@ fn an_answer_from_anyone_but_the_portal_or_about_another_request_is_ignored() {
 }
 
 #[test]
+fn a_dialog_ended_in_another_way_is_dismissed_not_failed() {
+    // What the GTK backend answers to Escape: "ended some other way".
+    for code in [1, 2, 3] {
+        let (endpoint, thread) = fake(move |portal| {
+            portal.version(4);
+            let (_, handle) = portal.open();
+            portal.response(PORTAL_NAME, &handle, code, &[]);
+        });
+        assert_eq!(
+            ask(endpoint, DialogKind::OpenFiles, &FileDialog::new()),
+            Ok(None)
+        );
+        finished(thread);
+    }
+}
+
+#[test]
 fn what_is_not_a_chosen_file_is_an_error() {
     for (code, uris, wanted) in [
-        (2, &[][..], "without an answer"),
         (
             0,
             &["https://example.com/a.wav"][..],

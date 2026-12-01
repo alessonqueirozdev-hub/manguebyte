@@ -531,10 +531,13 @@ impl Request {
                 }
                 Ok(Some(Some(paths)))
             }
-            1 => Ok(Some(None)),
-            _ => Err(service(
-                "the desktop portal ended the dialog without an answer",
-            )),
+            // 1 is the cancel button. 2 is "ended some other way", which the
+            // GTK backend answers to Escape and to closing the dialog's
+            // window (seen on Xfce, for all three dialogs): the person
+            // dismissed it, which is nothing to report as a failure. A
+            // backend that fails says so as an error of the call, or by
+            // leaving the bus.
+            _ => Ok(Some(None)),
         }
     }
 
