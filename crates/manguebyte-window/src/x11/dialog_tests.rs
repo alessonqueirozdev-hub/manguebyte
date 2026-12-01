@@ -234,7 +234,7 @@ impl Peer {
             sender: Some(sender.into()),
             destination: Some(":1.42".into()),
             body,
-            ..Message::call(0, "x", "/", "x", "x", Vec::new())
+            ..Message::blank(Kind::Signal, 0)
         });
     }
 
@@ -245,7 +245,7 @@ impl Peer {
             error_name: Some(name.into()),
             sender: Some(sender.into()),
             body: vec![Value::text(text)],
-            ..Message::call(0, "x", "/", "x", "x", Vec::new())
+            ..Message::blank(Kind::Signal, 0)
         });
     }
 
@@ -257,7 +257,7 @@ impl Peer {
             member: Some(member.into()),
             sender: Some(sender.into()),
             body,
-            ..Message::call(0, "x", "/", "x", "x", Vec::new())
+            ..Message::blank(Kind::Signal, 0)
         });
     }
 
@@ -768,4 +768,287 @@ fn a_bus_that_refuses_the_user_is_said_in_words() {
     };
     assert!(why.contains("refused to authenticate"), "{why}");
     finished(thread);
+}
+
+// ---------------------------------------------------------------------------
+// A private `dbus-daemon` with a fake portal on it.
+
+/// A bus of its own, whose configuration lists no service directory, so
+/// that the portal of the person's desktop can never be started on it.
+struct Daemon {
+    child: std::process::Child,
+    address: String,
+    folder: PathBuf,
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// Starts a daemon, listening on a file, or on an abstract socket. `None`
+/// where `dbus-daemon` is not installed, which CI must not allow.
+fn daemon(abstract_socket: bool) -> Option<Daemon> {
+    use std::io::BufRead as _;
+    use std::process::{Command, Stdio};
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let folder = std::env::temp_dir().join(format!(
+        "manguebyte-bus-{}-{}",
+        std::process::id(),
+        COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&folder).expect("a folder");
+    let listen = if abstract_socket {
+        format!("unix:abstract={}", folder.join("bus").display())
+    } else {
+        format!("unix:path={}", folder.join("bus").display())
+    };
+    let configuration = format!(
+        "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \
+         \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n\
+         <busconfig><type>session</type><listen>{listen}</listen><auth>EXTERNAL</auth>\
+         <policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/>\
+         <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>"
+    );
+    let file = folder.join("bus.conf");
+    std::fs::write(&file, configuration).expect("a configuration");
+    let child = Command::new("dbus-daemon")
+        .arg("--config-file")
+        .arg(&file)
+        .args(["--nofork", "--print-address=1"])
+        .stdout(Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(why) => {
+            let _ = std::fs::remove_dir_all(&folder);
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI needs dbus-daemon for these tests: {why}"
+            );
+            eprintln!("skipped: no dbus-daemon ({why})");
+            return None;
+        }
+    };
+    let stdout = child.stdout.take().expect("a pipe");
+    let mut address = String::new();
+    std::io::BufReader::new(stdout)
+        .read_line(&mut address)
+        .expect("the daemon's address");
+    let address = address.trim().to_owned();
+    assert!(address.starts_with("unix:"), "{address}");
+    Some(Daemon {
+        child,
+        address,
+        folder,
+    })
+}
+
+/// A client of the bus that owns the portal's name and answers as the
+/// script says.
+struct Service {
+    connection: Connection,
+}
+
+impl Service {
+    /// Connects, takes the name and says so on `ready`.
+    fn start(address: &str) -> Service {
+        let mut connection =
+            Connection::open(Endpoint::Address(address.to_owned())).expect("a connection");
+        let serial = connection.next_serial();
+        connection
+            .send(&Message::call(
+                serial,
+                BUS,
+                BUS_PATH,
+                BUS,
+                "RequestName",
+                vec![Value::text(PORTAL), Value::UInt32(0)],
+            ))
+            .expect("sends");
+        let mut service = Service { connection };
+        // The bus says first that it gave this connection its own name.
+        let answer = loop {
+            let message = service.message();
+            if message.reply_serial == Some(serial) {
+                break message;
+            }
+        };
+        assert_eq!(answer.body, [Value::UInt32(1)], "the name was not given");
+        service
+    }
+
+    /// The next message, waiting for it.
+    fn message(&mut self) -> Message {
+        let end = Instant::now() + LIMIT;
+        loop {
+            if let Some(message) = self.connection.receive().expect("the bus") {
+                return message;
+            }
+            assert!(Instant::now() < end, "nothing came");
+            let descriptor = self.connection.descriptor();
+            let mut fds = [PollFd::new(&descriptor, PollFlags::IN)];
+            assert!(wait(&mut fds, Some(Duration::from_millis(50))));
+        }
+    }
+
+    /// The next call to the portal.
+    fn call(&mut self) -> Message {
+        loop {
+            let message = self.message();
+            if message.kind == Kind::MethodCall {
+                return message;
+            }
+        }
+    }
+
+    fn send(&mut self, mut message: Message) {
+        message.serial = self.connection.next_serial();
+        self.connection.send(&message).expect("sends");
+    }
+
+    fn reply(&mut self, call: &Message, body: Vec<Value>) {
+        self.send(Message {
+            kind: Kind::MethodReturn,
+            reply_serial: Some(call.serial),
+            destination: call.sender.clone(),
+            body,
+            ..Message::blank(Kind::Signal, 0)
+        });
+    }
+
+    /// Answers the version question, and the dialog's call with the path
+    /// the portal gives a request; returns the call and the path.
+    fn open(&mut self, version: u32) -> (Message, String) {
+        let get = self.call();
+        assert_eq!(get.member.as_deref(), Some("Get"));
+        self.reply(&get, vec![Value::variant(Value::UInt32(version))]);
+        let call = self.call();
+        let token = call.body[2].lookup("handle_token").and_then(Value::as_str).expect("a token");
+        // What the portal does: the caller's name without its colon and
+        // with underscores for dots, and the token.
+        let sender = call.sender.as_deref().expect("a sender").trim_start_matches(':').replace('.', "_");
+        let handle = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
+        self.reply(&call, vec![Value::Path(handle.clone())]);
+        (call, handle)
+    }
+
+    fn respond(&mut self, call: &Message, handle: &str, code: u32, uris: &[&str]) {
+        let results = Value::vardict(vec![(
+            "uris".into(),
+            Value::Array {
+                element: "s".into(),
+                items: uris.iter().map(|uri| Value::text(*uri)).collect(),
+            },
+        )]);
+        self.send(Message {
+            kind: Kind::Signal,
+            path: Some(handle.into()),
+            interface: Some(REQUEST.into()),
+            member: Some("Response".into()),
+            destination: call.sender.clone(),
+            body: vec![Value::UInt32(code), results],
+            ..Message::blank(Kind::Signal, 0)
+        });
+    }
+}
+
+/// Runs `script` as the portal on `address`, once it owns its name.
+fn portal<R: Send + 'static>(
+    address: &str,
+    script: impl FnOnce(&mut Service) -> R + Send + 'static,
+) -> JoinHandle<R> {
+    let address = address.to_owned();
+    let (ready, started) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let mut service = Service::start(&address);
+        ready.send(()).expect("the test is waiting");
+        script(&mut service)
+    });
+    started.recv_timeout(LIMIT).expect("the portal started");
+    thread
+}
+
+#[test]
+fn a_real_bus_takes_what_is_sent_and_gives_the_answer_back() {
+    for abstract_socket in [false, true] {
+        let Some(bus) = daemon(abstract_socket) else {
+            return;
+        };
+        assert_eq!(
+            bus.address.contains("unix:abstract="),
+            abstract_socket,
+            "{}",
+            bus.address
+        );
+        let thread = portal(&bus.address, |portal| {
+            let (call, handle) = portal.open(4);
+            assert_eq!(call.member.as_deref(), Some("OpenFile"));
+            portal.respond(&call, &handle, 0, &["file:///tmp/real%20bus.wav"]);
+            handle
+        });
+        let dialog = FileDialog::new()
+            .with_title("Add")
+            .with_filter("Audio", ["wav"])
+            .in_folder("/");
+        let mut request = Request::start(
+            Endpoint::Address(bus.address.clone()),
+            DialogKind::OpenFiles,
+            &dialog,
+            0xabc,
+        )
+        .expect("starts");
+        let predicted = request.predicted.clone();
+        let chosen = drive(&mut request);
+        assert_eq!(chosen, Ok(Some(vec![PathBuf::from("/tmp/real bus.wav")])));
+        // The name the portal gave is the one the client foresaw.
+        assert_eq!(thread.join().expect("the portal's script"), predicted);
+    }
+}
+
+#[test]
+fn a_real_bus_with_no_portal_says_so() {
+    let Some(bus) = daemon(false) else {
+        return;
+    };
+    let result = ask(
+        Endpoint::Address(bus.address.clone()),
+        DialogKind::OpenFiles,
+        &FileDialog::new(),
+    );
+    let why = error_text(result);
+    assert!(why.contains("no desktop portal answers"), "{why}");
+}
+
+#[test]
+fn a_real_bus_tells_the_portal_when_the_dialog_is_cancelled() {
+    let Some(bus) = daemon(false) else {
+        return;
+    };
+    let thread = portal(&bus.address, |portal| {
+        let (_, handle) = portal.open(4);
+        let close = portal.call();
+        (handle, close)
+    });
+    let mut request = Request::start(
+        Endpoint::Address(bus.address.clone()),
+        DialogKind::SaveFile,
+        &FileDialog::new(),
+        1,
+    )
+    .expect("starts");
+    let end = Instant::now() + LIMIT;
+    while request.handle.is_none() {
+        assert!(matches!(request.poll(), Ok(Poll::Pending)));
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    request.cancel();
+    let (handle, close) = thread.join().expect("the portal's script");
+    assert_eq!(close.member.as_deref(), Some("Close"));
+    assert_eq!(close.path.as_deref(), Some(handle.as_str()));
+    drop(request);
 }

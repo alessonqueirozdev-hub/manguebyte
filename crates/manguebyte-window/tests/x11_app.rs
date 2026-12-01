@@ -2001,18 +2001,3 @@ fn a_drop_waits_for_slow_data_and_a_lost_source_leaves() {
     assert_eq!(heard(deaf.take()), []);
     assert_eq!(source.told.take(), [] as [[u32; 5]; 0]);
 }
-
-#[test]
-#[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
-fn an_application_window_has_no_file_dialogs_yet() {
-    let _serial = serial();
-    let _other = Other::new();
-    let app = App::new().expect("an X server");
-    let tested = open(&app, options("Alone", 100.0, 80.0));
-    assert_eq!(
-        tested
-            .window
-            .open_files(&manguebyte_window::FileDialog::new()),
-        Err(WindowError::Unavailable("file dialogs"))
-    );
-}

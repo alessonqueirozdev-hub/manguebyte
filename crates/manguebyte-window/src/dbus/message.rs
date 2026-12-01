@@ -74,7 +74,7 @@ const SIGNATURE: u8 = 8;
 const UNIX_FDS: u8 = 9;
 
 impl Message {
-    fn blank(kind: Kind, serial: u32) -> Message {
+    pub(crate) fn blank(kind: Kind, serial: u32) -> Message {
         Message {
             kind,
             flags: 0,

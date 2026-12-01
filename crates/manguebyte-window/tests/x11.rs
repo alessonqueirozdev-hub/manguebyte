@@ -2126,7 +2126,7 @@ fn what_the_backend_lacks_says_so() {
     );
     assert_eq!(
         window.open_files(&FileDialog::new()),
-        Err(WindowError::Unavailable("file dialogs"))
+        Err(WindowError::Unavailable("file dialogs in a window inside a host"))
     );
     assert_eq!(window.set_title("no"), Err(WindowError::NotAppWindow));
 }
