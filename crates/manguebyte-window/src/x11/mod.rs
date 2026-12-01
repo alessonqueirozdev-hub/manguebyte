@@ -70,8 +70,7 @@
 //! - A key or wheel notch a child window's handler does not use (neither
 //!   the key nor the character it types) is sent on towards the parent
 //!   window with `SendEvent`; one that comes back is dropped.
-//! - A child window has no clipboard or drag and drop yet, and neither kind
-//!   of window has file dialogs.
+//! - A child window has no clipboard, drag and drop or file dialogs.
 //!
 //! # Application windows
 //!
@@ -105,13 +104,39 @@
 //!   most [`MAX_DRAGGED_FILES`](crate::MAX_DRAGGED_FILES), from at most
 //!   4 MiB of list) and the text. The window cannot be a source of drags.
 //!
+//! # File dialogs
+//!
+//! An application window's `open_files`, `pick_folder` and `save_file` ask
+//! the XDG desktop portal (`org.freedesktop.portal.FileChooser`) over the
+//! person's session bus, with a small D-Bus client of the crate's own
+//! ([`crate::dbus`], `dialog.rs`; ADR 0030): one connection for each
+//! dialog, closed when it ends, through `DBUS_SESSION_BUS_ADDRESS` or else
+//! `$XDG_RUNTIME_DIR/bus`. The parent is `x11:<xid>`, the dialog is modal,
+//! filters are written to match whatever the case of the letters, and a
+//! name saved with no extension gets the first filter's, unless that file
+//! exists. Where there is no session bus, no portal or no file chooser
+//! behind it, the call fails with [`WindowError::DialogService`], saying
+//! which; nothing is tried instead.
+//!
+//! The call runs the application's loop until the person answers: the
+//! other windows, the clipboard and the application's timers go on, and the
+//! window takes no pointer or key input, close request or drag meanwhile
+//! (what it held, a drag or keys, ends when the dialog opens). Escape and
+//! closing the dialog are a cancel. If the window is closed, or the
+//! application asked to quit, the dialog is closed with them and the call
+//! returns `None`. A child window cannot wait without stopping its host's
+//! loop, so its dialogs are [`WindowError::Unavailable`].
+//!
 //! # What it does to the process, and what it does not
 //!
 //! No statics, threads, hooks or process-wide settings, and no name of its
 //! own given to the server: a child window interns no atom, and an
 //! application only standard ones. It reads `DISPLAY`, `XAUTHORITY` and
 //! `HOME` to connect; an application window also reads the program's file
-//! name and, for a drop, the machine's name. On the server it selects
+//! name and, for a drop, the machine's name, and to show a file dialog
+//! `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR`. A dialog connects to
+//! the session bus for as long as it is open, and nothing more is kept.
+//! On the server it selects
 //! `PropertyNotify` on the root
 //! window and turns on XKB's detectable auto-repeat, both for its own
 //! connection only; for a paste of large text or a drag it also selects
@@ -120,7 +145,9 @@
 //!
 //! The calls that wait for the server (opening, resizing, and reading the
 //! keyboard map or the resources again) wait without a time limit, as the
-//! libraries of X do.
+//! libraries of X do. Setting up a dialog's connection to the session bus
+//! waits at most 5 seconds, and the portal 25 seconds to say which request
+//! it made; the person is waited for as long as it takes.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;

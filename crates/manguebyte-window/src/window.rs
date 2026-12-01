@@ -386,11 +386,21 @@ macro_rules! window_methods {
         /// window answers what the test scripted
         /// ([`Headless::answer_next_dialog`](crate::Headless::answer_next_dialog)).
         ///
+        /// On Linux the dialog is the desktop's, asked of the XDG desktop
+        /// portal over D-Bus (ADR 0030), for an application window only:
+        /// the call runs the application's loop until the person answers,
+        /// and the window takes no input meanwhile. Escape and closing the
+        /// dialog are a cancel. A window in a host's window cannot wait for
+        /// a dialog without stopping the host, and answers
+        /// [`WindowError::Unavailable`].
+        ///
         /// # Errors
         ///
         /// [`WindowError::Closed`], [`WindowError::Busy`] while another
-        /// dialog of the window is open, or [`WindowError::Platform`] if
-        /// the system cannot show the dialog.
+        /// dialog of the window is open, [`WindowError::Platform`] if the
+        /// system cannot show the dialog, and on Linux
+        /// [`WindowError::DialogService`] where there is no portal and
+        /// [`WindowError::Unavailable`] for a child window.
         pub fn open_files(&self, dialog: &FileDialog) -> Result<Option<Vec<PathBuf>>, WindowError> {
             self.inner().dialog(DialogKind::OpenFiles, dialog)
         }
@@ -1714,7 +1724,7 @@ impl Window {
     /// [`HostLink`](manguebyte_plugin::editor::HostLink), cancels what it
     /// registered; a window whose link is gone hears nothing more. The
     /// parent may be another client's of the server, as a host's is. A
-    /// child window has no clipboard, file dialogs or drops yet.
+    /// child window has no clipboard, file dialogs or drops.
     ///
     /// Elsewhere it is [`open`](Self::open): a Win32 window runs on the
     /// host's message loop and takes nothing from `context`.

@@ -90,7 +90,7 @@ Each part is a pull request of its own, merged only with every CI job green.
    timers, the pasteboard, drops, `NSOpenPanel` and `NSSavePanel`.
 6. **File dialogs on Linux**: through the XDG desktop portal over D-Bus,
    which is a decision of its own (a D-Bus client, or none) when this part
-   starts.
+   starts: [ADR 0030](0030-file-dialogs-on-linux.md).
 
 Platform accessibility (AccessKit or our own adapters) stays out, as ADR 0007
 decision 6 says: each adapter comes after a test with two plugin binaries in
@@ -125,6 +125,13 @@ size, as `WM_DPICHANGED` does. The only names asked of the server are
 standard ones. File dialogs are part 6; what else is left is TECH_DEBT item
 127. Proved under `Xvfb` with no window manager, the test playing the
 manager, the person and the other programs.
+
+**Part 6, file dialogs on Linux.** Decided in
+[ADR 0030](0030-file-dialogs-on-linux.md): a small D-Bus client of the
+crate's own, no new dependency. An application window's three dialogs ask
+the desktop portal and run the application's loop until the person answers;
+a child window's answer `Unavailable`. Proved against a scripted bus and a
+private `dbus-daemon` in the `Window probe (X11)` job, and by hand on Xfce.
 
 ## Consequences
 

@@ -459,7 +459,8 @@ impl Drop for Running<'_> {
 /// all its windows are gone; it never posts `WM_QUIT`, so a loop outside it
 /// is not ended by it. On Linux it connects to the X server `DISPLAY` names
 /// and owns the clipboard through that connection, so what its windows
-/// copied is gone with it; the X11 backend has no file dialogs yet.
+/// copied is gone with it. Its windows' file dialogs run this loop until
+/// the person answers (ADR 0030).
 ///
 /// A headless application ([`App::headless`]) makes headless windows and
 /// runs a loop of steps a test posts ([`HeadlessApp::post`]) in place of

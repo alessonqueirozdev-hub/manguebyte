@@ -936,7 +936,8 @@ impl Drop for Daemon {
 }
 
 /// Starts a daemon, listening on a file, or on an abstract socket. `None`
-/// where `dbus-daemon` is not installed, which CI must not allow.
+/// where `dbus-daemon` is not installed, unless `MANGUEBYTE_REQUIRE_DBUS`
+/// says the tests must have it.
 fn daemon(abstract_socket: bool) -> Option<Daemon> {
     use std::io::BufRead as _;
     use std::process::{Command, Stdio};
@@ -972,8 +973,8 @@ fn daemon(abstract_socket: bool) -> Option<Daemon> {
         Err(why) => {
             let _ = std::fs::remove_dir_all(&folder);
             assert!(
-                std::env::var_os("CI").is_none(),
-                "CI needs dbus-daemon for these tests: {why}"
+                std::env::var_os("MANGUEBYTE_REQUIRE_DBUS").is_none(),
+                "dbus-daemon is required for these tests: {why}"
             );
             eprintln!("skipped: no dbus-daemon ({why})");
             return None;

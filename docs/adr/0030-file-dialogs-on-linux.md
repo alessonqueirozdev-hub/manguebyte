@@ -61,9 +61,9 @@ nothing was downloaded to the project):
 
 A client over the session bus's Unix socket that does only what this needs:
 `EXTERNAL` authentication, `Hello`, `AddMatch`, method calls with a body of
-a dozen types, and the `Response` signal. About 1,300 lines of safe Rust,
-specified by the D-Bus specification and the portal documentation, which are
-both short.
+a dozen types, and the `Response` signal. A little over 1,500 lines of safe
+Rust besides its tests, written from the D-Bus specification and the
+portal's documentation, which are both short.
 
 - **No new crate.** It uses `std`'s `UnixStream` and `rustix`, which
   `manguebyte-window` already depends on (one more of its features,
@@ -138,13 +138,16 @@ is added.
    (`*.[wW][aA][vV]`), since the portal's globs are case-sensitive and
    Windows' are not. A save name typed with no extension gets the first
    filter's first, unless that file exists, since the system has not asked
-   about overwriting it.
+   about overwriting it. A `Response` of 1 (cancelled) or any code but 0 is
+   "nothing chosen": the GTK backend answers Escape with 2 ("ended some other
+   way"), found by hand on Xfce, and reporting that as a failure would
+   scold the person for dismissing a dialog.
 3. **Modal through the application's loop.** While a dialog is open, the
    window that asked runs the loop of its application inside the call:
    the other windows, the clipboard and the application's timers go on, the
-   owner window repaints from its back buffer and its handler is queued as
-   always, but it takes no pointer, key, close request or drag. The loop
-   also waits on the connection's descriptor. If the owner window is closed
+   owner window's handler hears of what happens queued, as always, but the
+   window takes no pointer, key, close request or drag, as a disabled window
+   on Win32 takes none. The loop also waits on the connection's descriptor. If the owner window is closed
    or the application asked to quit, the dialog is closed (the portal's
    `Request.Close`) and the call returns "nothing chosen".
 4. **Plugins in hosts.** A child window inside a host's window has no loop
@@ -179,14 +182,22 @@ is added.
 - A private `dbus-daemon` (started with a configuration that lists no
   service directory, so that the portal of the person's own desktop can
   never be woken) carries a fake `org.freedesktop.portal.Desktop` for an
-  integration test under `Xvfb` that opens an application window, shows
-  each dialog through the real loop, cancels, closes the owner and finds no
-  portal. The test needs `dbus-daemon`: in CI a missing one fails the job.
+  tests under `Xvfb` that open an application window and show dialogs
+  through the real loop: the application's timers tick while one is open,
+  the parent is the window, cancelling gives nothing, no portal gives the
+  error, closing the window or asking to quit closes the dialog, and a
+  press sent to the window while a dialog is open is dropped (a press after
+  it is not). They need `dbus-daemon`: the `Window probe (X11)` job sets
+  `MANGUEBYTE_REQUIRE_DBUS` and fails if it is missing; elsewhere those
+  tests say they were skipped.
 - **Not proved in CI:** the dialog a real desktop draws. No test clicks a
-  real portal backend; that was done by hand, once, on the development
-  machine (Xfce with `xdg-desktop-portal-gtk`) from Caecilia, and is
-  reported in the pull request, not claimed as a guarantee for other
-  desktops.
+  real portal backend. It was done by hand, once, on the development
+  machine (Xfce with `xdg-desktop-portal-gtk`), with
+  `examples/dialogs.rs`: the three dialogs opened modal and transient for
+  the window, cancelling and Escape gave nothing, a typed path came back,
+  and a saved name got its extension. That says nothing for GNOME, KDE,
+  Flatpak or Snap. Caecilia's console has no file picker wired yet (only
+  its Windows installer uses the dialogs), so it was not the program used.
 
 ## Consequences
 

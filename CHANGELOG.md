@@ -40,10 +40,32 @@ break the API.
   window manager, other programs' clipboard and drags) has not been tried
   with real ones.
 - The plugin wrappers and `manguebyte-gui` do not open editors in hosts on
-  Linux yet (part 3), there are no file dialogs (part 6), and child windows
-  have no clipboard or drops ([TECH_DEBT](docs/TECH_DEBT.md) items 124 and
-  127).
-- `WindowError` has two new variants, `NoHostLoop` and `Unavailable`.
+  Linux yet (part 3), and child windows have no clipboard, drops or file
+  dialogs ([TECH_DEBT](docs/TECH_DEBT.md) items 124, 127 and 128).
+- File dialogs on Linux
+  ([ADR 0030](docs/adr/0030-file-dialogs-on-linux.md), ADR 0028 part 6):
+  `open_files`, `pick_folder` and `save_file` of an application window ask
+  the XDG desktop portal (`org.freedesktop.portal.FileChooser`) over the
+  session bus, so the dialog is the desktop's own (GTK, GNOME, KDE) and
+  works from a sandbox. With filters (written to match whatever the case of
+  the letters), the starting folder, the name to save as, the title and
+  `x11:<xid>` as the parent. The call is modal as Win32's is: it runs the
+  application's loop until the person answers, so timers and other windows
+  go on, and the window takes no pointer input meanwhile; closing the
+  window or asking the application to quit closes the dialog. Escape and
+  closing the dialog are a cancel. The portal is spoken to by a small D-Bus
+  client of the crate's own (the alternatives, among them `zbus`, are in the
+  ADR): no new dependency, no thread, no static. Where there is no session
+  bus, no portal or no file chooser behind it, the call fails with the new
+  `WindowError::DialogService`, saying which. A window inside a host's
+  window answers `Unavailable`: it cannot wait without stopping the host.
+  Tested against a scripted bus and against a private `dbus-daemon` with a
+  fake portal (the `Window probe (X11)` job, which fails if the daemon is
+  missing), and the real portal's dialogs were driven once by hand on Xfce
+  (`xdg-desktop-portal-gtk`) with `examples/dialogs.rs`; no CI test clicks a
+  real desktop's dialog.
+- `WindowError` has three new variants, `NoHostLoop`, `Unavailable` and
+  `DialogService`.
 
 ### Devices
 

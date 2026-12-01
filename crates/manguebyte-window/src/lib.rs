@@ -32,9 +32,11 @@
 //!   [`App::run`], with the clipboard and drops through XDND. Neither has
 //!   a thread of its own. It presents with `PutImage`, speaks to the server
 //!   in pure Rust (neither libX11 nor libxcb), and takes its scale from
-//!   `Xft.dpi`. It has no file dialogs yet, its child windows have no
-//!   clipboard or drops, and the plugin formats and the interface glue do
-//!   not open editors with it yet (ADR 0028).
+//!   `Xft.dpi`. Its application windows show the system's file dialogs
+//!   through the XDG desktop portal, with a small D-Bus client of the
+//!   crate's own (ADR 0030); its child windows have no clipboard, drops or
+//!   dialogs, and the plugin formats and the interface glue do not open
+//!   editors with it yet (ADR 0028).
 //! - **Headless** ([`Window::headless`], [`App::headless`], on every
 //!   system): no system window at all. A test drives it through
 //!   [`Headless`], which injects [`RawInput`], exposes, resizes, fires

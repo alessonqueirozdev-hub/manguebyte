@@ -540,8 +540,11 @@ jobs:
       # crate.
       - name: Install Xvfb and ALSA headers
         timeout-minutes: 10
-        run: sudo apt-get update && sudo apt-get install -y xvfb xauth libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y xvfb xauth libasound2-dev dbus
       - run: cargo test -p manguebyte-window --test x11 --test x11_app --no-run
+      # The file dialogs' tests start a private dbus-daemon (ADR 0030): it
+      # must be there, or they would only say they were skipped.
+      - run: which dbus-daemon
       - run: cargo test -p manguebyte-gui --test x11_app_window --no-run
       # Real child windows in a parent window on a virtual X server: pictures
       # presented and read back with GetImage, input injected with XTEST,
@@ -561,6 +564,18 @@ jobs:
         run: >-
           xvfb-run -a -s "-screen 0 2560x2560x24"
           cargo test -p manguebyte-window --test x11_app -- --ignored
+      # The file dialogs: a window of an application asks a fake portal on a
+      # private bus (no service directory, so the desktop's own portal could
+      # never be woken), through the application's loop (ADR 0030). The
+      # client's own tests, against a scripted bus and the daemon, run in
+      # the ordinary test jobs. No real desktop's dialog is clicked.
+      - name: Show file dialogs to a fake portal under Xvfb
+        timeout-minutes: 10
+        env:
+          MANGUEBYTE_REQUIRE_DBUS: "1"
+        run: >-
+          xvfb-run -a -s "-screen 0 2560x2560x24"
+          cargo test -p manguebyte-window --lib -- --include-ignored x11::dialog
       # The same through the interface glue, as a standalone program runs.
       - name: Open an interface in an application window under Xvfb
         timeout-minutes: 10

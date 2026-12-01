@@ -1,6 +1,6 @@
 # manguebyte-window
 
-Platform windows for the Manguebyte user interface: child windows for plugin editors, application windows and their loop, file drops and file dialogs, with Win32, X11 and headless backends. File dialogs are Win32's and the headless backend's only.
+Platform windows for the Manguebyte user interface: child windows for plugin editors, application windows and their loop, file drops and file dialogs, with Win32, X11 and headless backends. File dialogs are Win32's, the desktop portal's on Linux, and the headless backend's.
 
 Part of the [Manguebyte Audio Framework](https://github.com/alessonqueirozdev-hub/manguebyte). Most projects depend on
 [`manguebyte`](https://crates.io/crates/manguebyte), which gathers every part
@@ -27,7 +27,9 @@ Documentation: <https://docs.rs/manguebyte-window>
   `Event::Drop`), through OLE on Win32 and XDND for X11 application
   windows.
 - The system's dialogs to open files, pick a folder and save
-  (`open_files`, `pick_folder`, `save_file`), on Win32.
+  (`open_files`, `pick_folder`, `save_file`): Win32's own, and on Linux the
+  desktop's, asked of the XDG desktop portal over D-Bus with a small client
+  of the crate's own (ADR 0030), for application windows.
 - A headless backend for all of it on every system, which tests drive and
   script (`Headless`, `HeadlessApp`).
 - `system_motion()`: whether the person lets interfaces animate (Windows'
@@ -39,8 +41,8 @@ parts 1 and 4) speaks to the server in pure Rust (neither libX11 nor
 libxcb). Its child windows, for editors in a host's window, run on the
 host's loop and have no clipboard or drops yet, and the plugin formats do
 not open editors with them yet. Its application windows run on `App::run`
-and have the clipboard, drops and an icon the program gives them
-(`Window::set_icon`), but no file dialogs yet.
+and have the clipboard, drops, file dialogs and an icon the program gives
+them (`Window::set_icon`).
 macOS is not built yet.
 
 ## Licence
