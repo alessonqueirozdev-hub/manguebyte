@@ -307,6 +307,11 @@ impl X11Platform {
     /// A client message to an application window.
     pub(super) fn client_message(&self, inner: &Inner, message: &ClientMessageEvent) {
         let Some(top) = &self.top else { return };
+        // A window with a dialog open takes neither a close request nor a
+        // drag.
+        if self.modal.get() > 0 {
+            return;
+        }
         let atoms = &top.clipboard.atoms;
         if message.type_ == atoms.WM_PROTOCOLS {
             // The window stays until the handler closes it.

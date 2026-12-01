@@ -108,7 +108,7 @@ fn files(list: &[u8], host: &[u8]) -> Vec<PathBuf> {
 }
 
 /// The path a `file` URI of this machine names (RFC 8089).
-fn path(uri: &[u8], host: &[u8]) -> Option<PathBuf> {
+pub(super) fn path(uri: &[u8], host: &[u8]) -> Option<PathBuf> {
     let (scheme, rest) = uri.split_at_checked(5)?;
     if !scheme.eq_ignore_ascii_case(b"file:") {
         return None;

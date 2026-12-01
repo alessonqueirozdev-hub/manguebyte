@@ -152,6 +152,7 @@ use crate::window::{Inner, Platform, WindowError, WindowOptions};
 pub(crate) mod app;
 mod clipboard;
 mod connect;
+mod dialog;
 mod image;
 mod keyboard;
 mod resources;
@@ -297,6 +298,9 @@ pub(crate) struct X11Platform {
     turns: Cell<u32>,
     /// Whether a message to ourselves is on its way.
     waking: Cell<bool>,
+    /// How many file dialogs of the window are open: while one is, the
+    /// window takes no input, as a disabled window on Win32 takes none.
+    modal: Cell<u32>,
     mapped: Cell<bool>,
     /// Damage was announced and the handler is still to be asked.
     paint_wanted: Cell<bool>,
@@ -646,6 +650,7 @@ impl X11Platform {
             backlog: RefCell::new(VecDeque::new()),
             turns: Cell::new(0),
             waking: Cell::new(false),
+            modal: Cell::new(0),
             mapped: Cell::new(false),
             paint_wanted: Cell::new(false),
             exposed: Cell::new(Damage::new()),
@@ -702,12 +707,12 @@ impl X11Platform {
     /// One turn of the loop: `first`, then what the server sent, then the
     /// paint that is due. An application asked to quit stops after the
     /// event being handled.
-    fn turn(&self, inner: &Inner, first: impl FnOnce()) {
+    fn turn(&self, inner: &Inner, first: impl FnOnce()) -> usize {
+        let mut handled = 0;
         {
             self.turns.set(self.turns.get().saturating_add(1));
             let _turn = Turn(&self.turns);
             first();
-            let mut handled = 0;
             while handled < EVENTS_PER_TURN && inner.is_open() && !inner.quitting() {
                 let Some(event) = self.next_event(inner) else {
                     break;
@@ -723,6 +728,7 @@ impl X11Platform {
         if self.turns.get() == 0 {
             self.settle();
         }
+        handled
     }
 
     /// Reads one event from the connection without waiting. Our own message
@@ -813,6 +819,21 @@ impl X11Platform {
 
     fn event(&self, inner: &Inner, event: XEvent) {
         let window = self.window.get();
+        // A window with a file dialog open is disabled, as on Win32: the
+        // pointer and the keys go to the dialog, and what still comes is
+        // not for the handler.
+        if self.modal.get() > 0
+            && matches!(
+                event,
+                XEvent::MotionNotify(_)
+                    | XEvent::ButtonPress(_)
+                    | XEvent::ButtonRelease(_)
+                    | XEvent::KeyPress(_)
+                    | XEvent::KeyRelease(_)
+            )
+        {
+            return;
+        }
         match event {
             XEvent::Expose(expose) if expose.window == window => {
                 let mut exposed = self.exposed.get();

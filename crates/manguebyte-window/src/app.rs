@@ -402,7 +402,7 @@ impl AppInner {
 
     /// The application's windows whose values still exist, in the order
     /// they were opened.
-    fn windows(&self) -> Vec<Rc<Inner>> {
+    pub(crate) fn windows(&self) -> Vec<Rc<Inner>> {
         let mut windows = self.windows.borrow_mut();
         windows.retain(|window| window.strong_count() > 0);
         windows.iter().filter_map(Weak::upgrade).collect()

@@ -10,6 +10,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::os::fd::BorrowedFd;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
@@ -142,8 +143,21 @@ impl X11App {
     /// Does the next thing there is to do for `windows`, the application's,
     /// waiting for it if need be.
     pub(crate) fn step(&self, windows: &[Rc<Inner>]) -> Result<(), WindowError> {
+        self.pump(windows, None, None)
+    }
+
+    /// The same, for a loop that also waits for something of its own, as a
+    /// file dialog's does for the answer on the bus: the wait ends when
+    /// `extra` says something or `until` has come, if sooner than the
+    /// rest. The caller looks at what it waited for.
+    pub(crate) fn pump(
+        &self,
+        windows: &[Rc<Inner>],
+        extra: Option<BorrowedFd<'_>>,
+        until: Option<Instant>,
+    ) -> Result<(), WindowError> {
         if self.ready.borrow().is_empty() {
-            self.wait(windows)?;
+            self.wait(windows, extra, until)?;
         }
         let next = self.ready.borrow_mut().pop_front();
         match next {
@@ -164,7 +178,12 @@ impl X11App {
 
     /// Waits for a window's or the clipboard's connection to say something,
     /// or for a timer to be due, and notes what is ready.
-    fn wait(&self, windows: &[Rc<Inner>]) -> Result<(), WindowError> {
+    fn wait(
+        &self,
+        windows: &[Rc<Inner>],
+        extra: Option<BorrowedFd<'_>>,
+        until: Option<Instant>,
+    ) -> Result<(), WindowError> {
         let mut watched = Vec::new();
         let mut descriptors = Vec::new();
         for inner in windows {
@@ -181,7 +200,11 @@ impl X11App {
             watched.push(Ready::Clipboard);
             descriptors.push(PollFd::new(descriptor, PollFlags::IN));
         }
-        let due = self.timers.next_due();
+        let own = descriptors.len();
+        if let Some(descriptor) = &extra {
+            descriptors.push(PollFd::new(descriptor, PollFlags::IN));
+        }
+        let due = [self.timers.next_due(), until].into_iter().flatten().min();
         if descriptors.is_empty() && due.is_none() {
             // Nothing could ever end the wait.
             return Err(refused("waiting for the X server"));
@@ -191,7 +214,7 @@ impl X11App {
             return Err(refused("poll"));
         }
         let mut ready = self.ready.borrow_mut();
-        for (what, descriptor) in watched.into_iter().zip(&descriptors) {
+        for (what, descriptor) in watched.into_iter().zip(&descriptors[..own]) {
             // Anything said, a hang-up or an error included: the turn finds
             // out which.
             if !descriptor.revents().is_empty() {

@@ -117,6 +117,8 @@ mod app;
 mod clipboard;
 mod convert;
 mod damage;
+#[cfg(target_os = "linux")]
+mod dbus;
 mod dialog;
 mod dispatch;
 mod drag;

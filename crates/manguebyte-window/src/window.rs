@@ -534,10 +534,17 @@ pub enum WindowError {
     /// ([`Window::open_with_context`]), or the window was asked for with
     /// [`Window::open`], which has no loop to give it.
     NoHostLoop,
-    /// The window's backend cannot do this yet: the X11 backend has no
-    /// file dialogs, its child windows have no clipboard, and a Win32
-    /// window takes no icon but the program's.
+    /// The window's backend cannot do this yet: the X11 backend's child
+    /// windows have no clipboard and no file dialogs (they run on the
+    /// host's loop, which a dialog cannot wait on), and a Win32 window
+    /// takes no icon but the program's.
     Unavailable(&'static str),
+    /// The service behind the system's file dialogs on Linux, the desktop
+    /// portal (ADR 0030), cannot be used, or failed. The text says why in
+    /// words for a person: no session bus, no portal on it, no file chooser
+    /// behind the portal, or what the bus or the portal answered. No other
+    /// dialog is tried instead.
+    DialogService(String),
     /// The system refused.
     Platform {
         /// The system call that failed.
@@ -571,6 +578,7 @@ impl fmt::Display for WindowError {
             WindowError::Unavailable(what) => {
                 write!(f, "{what}: not available on this backend yet")
             }
+            WindowError::DialogService(why) => write!(f, "the file dialog service: {why}"),
             WindowError::Platform { call, code } => write!(f, "{call} failed with error {code}"),
         }
     }
@@ -839,6 +847,7 @@ impl Platform {
     /// cancelled.
     fn dialog(
         &self,
+        inner: &Inner,
         kind: DialogKind,
         dialog: &FileDialog,
     ) -> Result<Option<Vec<PathBuf>>, WindowError> {
@@ -847,7 +856,7 @@ impl Platform {
             #[cfg(windows)]
             Platform::Win32(p) => p.dialog(kind, dialog),
             #[cfg(target_os = "linux")]
-            Platform::X11(_) => Err(WindowError::Unavailable("file dialogs")),
+            Platform::X11(p) => p.dialog(inner, kind, dialog),
         }
     }
 }
@@ -949,6 +958,12 @@ impl Inner {
         }
     }
 
+    /// The application of an application window.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn application(&self) -> Option<&Rc<AppInner>> {
+        self.app.as_ref()
+    }
+
     /// Whether the application of the window was asked to quit and its loop
     /// has not yet ended for it.
     #[cfg(target_os = "linux")]
@@ -1008,7 +1023,7 @@ impl Inner {
         if self.dialog_open.replace(true) {
             return Err(WindowError::Busy);
         }
-        let result = self.platform.dialog(kind, dialog);
+        let result = self.platform.dialog(self, kind, dialog);
         self.dialog_open.set(false);
         Ok(dialog::chosen(kind, dialog, result?))
     }

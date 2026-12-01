@@ -1,0 +1,771 @@
+//! Tests of the file dialogs' client: the options it sends, and the whole
+//! conversation with a bus, against a scripted fake over a socket pair and
+//! against a private `dbus-daemon` with a fake portal on it.
+//!
+//! What a real desktop's dialog looks like cannot be tested here: no test
+//! clicks a real portal backend.
+
+use std::io::{Read as _, Write as _};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::dbus::message::Message;
+
+const LIMIT: Duration = Duration::from_secs(10);
+
+// ---------------------------------------------------------------------------
+// What is sent.
+
+fn get<'a>(options: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
+    options
+        .iter()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value)
+}
+
+fn patterns(filter: &Value) -> Vec<String> {
+    let Value::Struct(parts) = filter else {
+        panic!("a filter is a struct");
+    };
+    let Value::Array { items, .. } = &parts[1] else {
+        panic!("the patterns are an array");
+    };
+    items
+        .iter()
+        .map(|item| match item {
+            Value::Struct(pair) => {
+                assert_eq!(pair[0], Value::UInt32(0), "globs only");
+                pair[1].as_str().expect("a pattern").to_owned()
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn patterns_match_whatever_the_case_of_the_letters() {
+    assert_eq!(glob("wav"), "*.[wW][aA][vV]");
+    assert_eq!(glob("mp3"), "*.[mM][pP]3");
+    assert_eq!(glob("c++"), "*.[cC]++");
+    assert_eq!(glob("a*b?[c]"), "*.[aA][*][bB][?][[][cC][]]");
+}
+
+#[test]
+fn an_open_dialog_sends_its_filters_and_flags() {
+    let dialog = FileDialog::new()
+        .with_filter("Audio", ["wav", ".flac"])
+        .with_filter("Everything", [""; 0])
+        .multiple();
+    let sent = options(DialogKind::OpenFiles, &dialog, "tok");
+    assert_eq!(get(&sent, "handle_token"), Some(&Value::text("tok")));
+    assert_eq!(get(&sent, "modal"), Some(&Value::Bool(true)));
+    assert_eq!(get(&sent, "multiple"), Some(&Value::Bool(true)));
+    assert_eq!(get(&sent, "directory"), None);
+    assert_eq!(get(&sent, "current_name"), None);
+    let Some(Value::Array { items, element }) = get(&sent, "filters") else {
+        panic!("filters are sent");
+    };
+    assert_eq!(element, "(sa(us))");
+    assert_eq!(patterns(&items[0]), ["*.[wW][aA][vV]", "*.[fF][lL][aA][cC]"]);
+    assert_eq!(patterns(&items[1]), ["*"]);
+    // The first is the one chosen at the start.
+    assert_eq!(get(&sent, "current_filter"), Some(&items[0]));
+    assert_eq!(items[0].signature(), "(sa(us))");
+    // The options of a dialog are a dictionary the bus takes.
+    let mut writer = crate::dbus::wire::Writer::new(false);
+    writer.value(&Value::vardict(sent)).expect("marshals");
+}
+
+#[test]
+fn a_single_file_dialog_has_no_multiple_and_a_folder_dialog_no_filters() {
+    let dialog = FileDialog::new().with_filter("Audio", ["wav"]);
+    let sent = options(DialogKind::OpenFiles, &dialog, "t");
+    assert_eq!(get(&sent, "multiple"), None);
+    let sent = options(DialogKind::PickFolder, &dialog.clone().multiple(), "t");
+    assert_eq!(get(&sent, "directory"), Some(&Value::Bool(true)));
+    assert_eq!(get(&sent, "filters"), None);
+    assert_eq!(get(&sent, "current_filter"), None);
+    assert_eq!(get(&sent, "multiple"), None);
+}
+
+#[test]
+fn a_save_dialog_sends_the_name_and_the_folder_if_it_is_there() {
+    let dialog = FileDialog::new()
+        .with_file_name("song\0.wav")
+        .in_folder("/");
+    let sent = options(DialogKind::SaveFile, &dialog, "t");
+    // A nul cannot be on the bus: the name ends there.
+    assert_eq!(get(&sent, "current_name"), Some(&Value::text("song")));
+    // A folder is the bytes of its path and a nul.
+    let Some(Value::Array { items, element }) = get(&sent, "current_folder") else {
+        panic!("the folder is sent");
+    };
+    assert_eq!(element, "y");
+    assert_eq!(items, &[Value::Byte(b'/'), Value::Byte(0)]);
+    // A folder that is not there is left to the portal.
+    let missing = FileDialog::new().in_folder("/no/such/folder/for/a/test");
+    assert_eq!(get(&options(DialogKind::SaveFile, &missing, "t"), "current_folder"), None);
+    // A relative one is made absolute.
+    let here = FileDialog::new().in_folder(".");
+    let sent = options(DialogKind::OpenFiles, &here, "t");
+    let Some(Value::Array { items, .. }) = get(&sent, "current_folder") else {
+        panic!("the folder is sent");
+    };
+    assert_eq!(items[0], Value::Byte(b'/'));
+}
+
+#[test]
+fn a_name_with_no_extension_gets_the_first_filters_unless_that_file_exists() {
+    let dialog = FileDialog::new().with_filter("Presets", ["mbpreset", "json"]);
+    let folder = std::env::temp_dir().join(format!("manguebyte-dialog-ext-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("a folder");
+    let made = |name: &str| folder.join(name);
+    assert_eq!(
+        with_default_extension(made("song"), &dialog),
+        made("song.mbpreset")
+    );
+    // A name with an extension is the person's.
+    assert_eq!(with_default_extension(made("song.txt"), &dialog), made("song.txt"));
+    // The file that would be overwritten without the person being asked.
+    std::fs::write(made("taken.mbpreset"), b"x").expect("a file");
+    assert_eq!(with_default_extension(made("taken"), &dialog), made("taken"));
+    // No filter, no extension.
+    assert_eq!(
+        with_default_extension(made("song"), &FileDialog::new()),
+        made("song")
+    );
+    std::fs::remove_dir_all(&folder).expect("cleaned up");
+}
+
+#[test]
+fn failures_are_said_in_words() {
+    let error = |name: &str, text: &str| Message {
+        error_name: Some(name.into()),
+        body: vec![Value::text(text)],
+        reply_serial: Some(1),
+        ..Message::call(1, "a.b", "/a", "a.b", "M", Vec::new())
+    };
+    let unknown = failure(&error("org.freedesktop.DBus.Error.ServiceUnknown", "x"), true);
+    assert!(unknown.to_string().contains("no desktop portal"), "{unknown}");
+    let none = failure(&error("org.freedesktop.DBus.Error.InvalidArgs", "x"), true);
+    assert!(none.to_string().contains("no file chooser"), "{none}");
+    // The same error to a dialog's own request is the portal's word.
+    let invalid = failure(&error("org.freedesktop.DBus.Error.InvalidArgs", "bad\noption"), false);
+    assert!(invalid.to_string().contains("InvalidArgs: badoption"), "{invalid}");
+    assert!(matches!(invalid, WindowError::DialogService(_)));
+}
+
+// ---------------------------------------------------------------------------
+// A scripted bus over a socket pair.
+
+/// The other end: it plays the bus (the authentication, `Hello`, the
+/// matches) and, as the script says, the portal.
+struct Peer {
+    stream: UnixStream,
+    input: Vec<u8>,
+    serial: u32,
+    big: bool,
+}
+
+const PORTAL_NAME: &str = ":1.7";
+
+impl Peer {
+    fn new(stream: UnixStream) -> Peer {
+        stream.set_read_timeout(Some(LIMIT)).expect("a limit");
+        Peer {
+            stream,
+            input: Vec::new(),
+            serial: 100,
+            big: false,
+        }
+    }
+
+    fn fill(&mut self) -> bool {
+        let mut chunk = [0u8; 4096];
+        match self.stream.read(&mut chunk) {
+            Ok(0) | Err(_) => false,
+            Ok(count) => {
+                self.input.extend_from_slice(&chunk[..count]);
+                true
+            }
+        }
+    }
+
+    fn line(&mut self) -> String {
+        loop {
+            if let Some(end) = self.input.windows(2).position(|pair| pair == b"\r\n") {
+                let line: Vec<u8> = self.input.drain(..end + 2).take(end).collect();
+                return String::from_utf8(line).expect("text");
+            }
+            assert!(self.fill(), "the client went away in the authentication");
+        }
+    }
+
+    /// The next message, or `None` once the client has closed the socket.
+    fn read(&mut self) -> Option<Message> {
+        loop {
+            if let Ok(Some(len)) = Message::frame_len(&self.input) {
+                if self.input.len() >= len {
+                    let bytes: Vec<u8> = self.input.drain(..len).collect();
+                    return Some(Message::decode(&bytes).expect("the client sends valid messages"));
+                }
+            }
+            if !self.fill() {
+                return None;
+            }
+        }
+    }
+
+    fn send(&mut self, mut message: Message) {
+        self.serial += 1;
+        message.serial = self.serial;
+        let bytes = message.encode(self.big).expect("encodes");
+        // The client may have gone: a script that ends early is not an error.
+        let _ = self.stream.write_all(&bytes);
+    }
+
+    fn reply(&mut self, to: &Message, sender: &str, body: Vec<Value>) {
+        self.send(Message {
+            kind: Kind::MethodReturn,
+            reply_serial: Some(to.serial),
+            sender: Some(sender.into()),
+            destination: Some(":1.42".into()),
+            body,
+            ..Message::call(0, "x", "/", "x", "x", Vec::new())
+        });
+    }
+
+    fn fail(&mut self, to: &Message, sender: &str, name: &str, text: &str) {
+        self.send(Message {
+            kind: Kind::Error,
+            reply_serial: Some(to.serial),
+            error_name: Some(name.into()),
+            sender: Some(sender.into()),
+            body: vec![Value::text(text)],
+            ..Message::call(0, "x", "/", "x", "x", Vec::new())
+        });
+    }
+
+    fn signal(&mut self, sender: &str, path: &str, interface: &str, member: &str, body: Vec<Value>) {
+        self.send(Message {
+            kind: Kind::Signal,
+            path: Some(path.into()),
+            interface: Some(interface.into()),
+            member: Some(member.into()),
+            sender: Some(sender.into()),
+            body,
+            ..Message::call(0, "x", "/", "x", "x", Vec::new())
+        });
+    }
+
+    /// The authentication and `Hello`.
+    fn handshake(&mut self) {
+        assert_eq!(self.read_nul_and_auth(), format!("AUTH EXTERNAL {}", external_for_this_user()));
+        self.stream
+            .write_all(b"OK 0123456789abcdef0123456789abcdef\r\n")
+            .expect("writes");
+        assert_eq!(self.line(), "BEGIN");
+        let hello = self.read().expect("Hello");
+        assert_eq!(hello.member.as_deref(), Some("Hello"));
+        assert_eq!(hello.destination.as_deref(), Some("org.freedesktop.DBus"));
+        self.reply(&hello, "org.freedesktop.DBus", vec![Value::text(":1.42")]);
+    }
+
+    fn read_nul_and_auth(&mut self) -> String {
+        let line = self.line();
+        line.strip_prefix('\0').expect("a nul byte first").to_owned()
+    }
+
+    /// The next call that is not a match rule, which are answered.
+    fn call(&mut self) -> Message {
+        loop {
+            let message = self.read().expect("the client's next call");
+            if message.member.as_deref() == Some("AddMatch") {
+                self.reply(&message, "org.freedesktop.DBus", Vec::new());
+                continue;
+            }
+            return message;
+        }
+    }
+
+    /// Answers the question of the chooser's version.
+    fn version(&mut self, version: u32) {
+        let call = self.call();
+        assert_eq!(call.member.as_deref(), Some("Get"));
+        assert_eq!(call.destination.as_deref(), Some("org.freedesktop.portal.Desktop"));
+        assert_eq!(call.interface.as_deref(), Some("org.freedesktop.DBus.Properties"));
+        assert_eq!(call.body[0], Value::text("org.freedesktop.portal.FileChooser"));
+        assert_eq!(call.body[1], Value::text("version"));
+        self.reply(&call, PORTAL_NAME, vec![Value::variant(Value::UInt32(version))]);
+    }
+
+    /// Takes the dialog's call, answers with the request's path, and gives
+    /// both back.
+    fn open(&mut self) -> (Message, String) {
+        let call = self.call();
+        let options = call.body[2].clone();
+        let token = options.lookup("handle_token").and_then(Value::as_str).expect("a token");
+        let handle = format!("/org/freedesktop/portal/desktop/request/1_42/{token}");
+        self.reply(&call, PORTAL_NAME, vec![Value::Path(handle.clone())]);
+        (call, handle)
+    }
+
+    fn response(&mut self, sender: &str, handle: &str, code: u32, uris: &[&str]) {
+        let results = Value::vardict(vec![(
+            "uris".into(),
+            Value::Array {
+                element: "s".into(),
+                items: uris.iter().map(|uri| Value::text(*uri)).collect(),
+            },
+        )]);
+        self.signal(
+            sender,
+            handle,
+            "org.freedesktop.portal.Request",
+            "Response",
+            vec![Value::UInt32(code), results],
+        );
+    }
+}
+
+fn external_for_this_user() -> String {
+    rustix::process::getuid()
+        .as_raw()
+        .to_string()
+        .bytes()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// A bus that plays `script`, and the endpoint to it.
+fn fake(script: impl FnOnce(&mut Peer) + Send + 'static) -> (Endpoint, JoinHandle<()>) {
+    let (ours, theirs) = UnixStream::pair().expect("a pair");
+    let thread = std::thread::spawn(move || {
+        let mut peer = Peer::new(theirs);
+        peer.handshake();
+        script(&mut peer);
+    });
+    (Endpoint::Stream(ours), thread)
+}
+
+/// Starts a request and polls it until it ends, or too long has passed.
+fn drive(request: &mut Request) -> Result<Option<Vec<PathBuf>>, WindowError> {
+    let end = Instant::now() + LIMIT;
+    loop {
+        match request.poll()? {
+            Poll::Done(paths) => return Ok(paths),
+            Poll::Pending => {}
+        }
+        assert!(Instant::now() < end, "the dialog never ended");
+        let descriptor = request.descriptor();
+        let mut fds = [PollFd::new(&descriptor, PollFlags::IN)];
+        assert!(wait(&mut fds, Some(Duration::from_millis(50))));
+    }
+}
+
+fn ask(
+    endpoint: Endpoint,
+    kind: DialogKind,
+    dialog: &FileDialog,
+) -> Result<Option<Vec<PathBuf>>, WindowError> {
+    let mut request = Request::start(endpoint, kind, dialog, 0x2a)?;
+    drive(&mut request)
+}
+
+fn finished(thread: JoinHandle<()>) {
+    thread.join().expect("the script's assertions held");
+}
+
+fn error_text(result: Result<Option<Vec<PathBuf>>, WindowError>) -> String {
+    match result {
+        Err(WindowError::DialogService(why)) => why,
+        other => panic!("expected a dialog service error, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_dialog_asks_the_portal_and_returns_what_was_chosen() {
+    let (endpoint, thread) = fake(|portal| {
+        portal.version(4);
+        let (call, handle) = portal.open();
+        assert_eq!(call.member.as_deref(), Some("OpenFile"));
+        assert_eq!(call.interface.as_deref(), Some("org.freedesktop.portal.FileChooser"));
+        assert_eq!(call.path.as_deref(), Some("/org/freedesktop/portal/desktop"));
+        // The parent is the window as X11 hexadecimal; the title is ours.
+        assert_eq!(call.body[0], Value::text("x11:2a"));
+        assert_eq!(call.body[1], Value::text("Add samples"));
+        let options = &call.body[2];
+        assert_eq!(options.lookup("multiple"), Some(&Value::Bool(true)));
+        assert_eq!(options.lookup("modal"), Some(&Value::Bool(true)));
+        assert!(options.lookup("filters").is_some());
+        portal.response(
+            PORTAL_NAME,
+            &handle,
+            0,
+            &["file:///tmp/a%20b.wav", "file://localhost/tmp/%C3%B3rg%C3%A3o.flac"],
+        );
+    });
+    let dialog = FileDialog::new()
+        .with_title("Add samples")
+        .with_filter("Audio", ["wav", "flac"])
+        .multiple();
+    let chosen = ask(endpoint, DialogKind::OpenFiles, &dialog);
+    assert_eq!(
+        chosen,
+        Ok(Some(vec![
+            PathBuf::from("/tmp/a b.wav"),
+            PathBuf::from("/tmp/órgão.flac")
+        ]))
+    );
+    finished(thread);
+}
+
+#[test]
+fn a_dialog_without_a_title_has_the_default_for_its_kind() {
+    for (kind, title, member) in [
+        (DialogKind::OpenFiles, "Open", "OpenFile"),
+        (DialogKind::PickFolder, "Select Folder", "OpenFile"),
+        (DialogKind::SaveFile, "Save", "SaveFile"),
+    ] {
+        let (endpoint, thread) = fake(move |portal| {
+            portal.version(4);
+            let (call, handle) = portal.open();
+            assert_eq!(call.member.as_deref(), Some(member));
+            assert_eq!(call.body[1], Value::text(title));
+            portal.response(PORTAL_NAME, &handle, 1, &[]);
+        });
+        assert_eq!(ask(endpoint, kind, &FileDialog::new()), Ok(None));
+        finished(thread);
+    }
+}
+
+#[test]
+fn a_folder_is_asked_for_with_the_directory_option() {
+    let (endpoint, thread) = fake(|portal| {
+        portal.version(3);
+        let (call, handle) = portal.open();
+        assert_eq!(call.body[2].lookup("directory"), Some(&Value::Bool(true)));
+        portal.response(PORTAL_NAME, &handle, 0, &["file:///home/a/Samples"]);
+    });
+    let chosen = ask(endpoint, DialogKind::PickFolder, &FileDialog::new());
+    assert_eq!(chosen, Ok(Some(vec![PathBuf::from("/home/a/Samples")])));
+    finished(thread);
+}
+
+#[test]
+fn a_save_gets_the_default_extension() {
+    let (endpoint, thread) = fake(|portal| {
+        portal.version(4);
+        let (call, handle) = portal.open();
+        assert_eq!(call.member.as_deref(), Some("SaveFile"));
+        assert_eq!(call.body[2].lookup("current_name"), Some(&Value::text("organ")));
+        portal.response(PORTAL_NAME, &handle, 0, &["file:///nonexistent-folder/organ"]);
+    });
+    let dialog = FileDialog::new()
+        .with_filter("Organ", ["mborgan"])
+        .with_file_name("organ");
+    let chosen = ask(endpoint, DialogKind::SaveFile, &dialog);
+    assert_eq!(chosen, Ok(Some(vec![PathBuf::from("/nonexistent-folder/organ.mborgan")])));
+    finished(thread);
+}
+
+#[test]
+fn the_answer_may_come_before_the_requests_path() {
+    let (endpoint, thread) = fake(|portal| {
+        portal.version(4);
+        let call = portal.call();
+        let token = call.body[2].lookup("handle_token").and_then(Value::as_str).expect("a token");
+        let handle = format!("/org/freedesktop/portal/desktop/request/1_42/{token}");
+        // The signal, and then the reply that names the request.
+        portal.response(PORTAL_NAME, &handle, 0, &["file:///tmp/early.wav"]);
+        portal.reply(&call, PORTAL_NAME, vec![Value::Path(handle)]);
+    });
+    let chosen = ask(endpoint, DialogKind::OpenFiles, &FileDialog::new());
+    assert_eq!(chosen, Ok(Some(vec![PathBuf::from("/tmp/early.wav")])));
+    finished(thread);
+}
+
+#[test]
+fn an_answer_from_anyone_but_the_portal_or_about_another_request_is_ignored() {
+    let (endpoint, thread) = fake(|portal| {
+        portal.version(4);
+        let (_, handle) = portal.open();
+        // Another program on the bus, and the right sender about another
+        // request: neither is the person's answer.
+        portal.response(":1.99", &handle, 0, &["file:///etc/shadow"]);
+        portal.response(PORTAL_NAME, "/org/freedesktop/portal/desktop/request/1_42/other", 0, &["file:///etc/passwd"]);
+        // The portal's own: cancelled.
+        portal.response(PORTAL_NAME, &handle, 1, &[]);
+    });
+    assert_eq!(ask(endpoint, DialogKind::OpenFiles, &FileDialog::new()), Ok(None));
+    finished(thread);
+}
+
+#[test]
+fn what_is_not_a_chosen_file_is_an_error() {
+    for (code, uris, wanted) in [
+        (2, &[][..], "without an answer"),
+        (0, &["https://example.com/a.wav"][..], "not a file on this machine"),
+        (0, &["file://elsewhere/tmp/a.wav"][..], "not a file on this machine"),
+    ] {
+        let (endpoint, thread) = fake(move |portal| {
+            portal.version(4);
+            let (_, handle) = portal.open();
+            portal.response(PORTAL_NAME, &handle, code, uris);
+        });
+        let why = error_text(ask(endpoint, DialogKind::OpenFiles, &FileDialog::new()));
+        assert!(why.contains(wanted), "{why}");
+        finished(thread);
+    }
+}
+
+#[test]
+fn no_portal_is_said_in_words() {
+    let (endpoint, thread) = fake(|portal| {
+        let call = portal.call();
+        portal.fail(
+            &call,
+            "org.freedesktop.DBus",
+            "org.freedesktop.DBus.Error.ServiceUnknown",
+            "The name org.freedesktop.portal.Desktop was not provided by any .service files",
+        );
+    });
+    let why = error_text(ask(endpoint, DialogKind::OpenFiles, &FileDialog::new()));
+    assert!(why.contains("no desktop portal answers"), "{why}");
+    finished(thread);
+}
+
+#[test]
+fn a_portal_without_a_file_chooser_is_said_in_words() {
+    let (endpoint, thread) = fake(|portal| {
+        let call = portal.call();
+        portal.fail(
+            &call,
+            PORTAL_NAME,
+            "org.freedesktop.DBus.Error.InvalidArgs",
+            "No such interface 'org.freedesktop.portal.FileChooser'",
+        );
+    });
+    let why = error_text(ask(endpoint, DialogKind::OpenFiles, &FileDialog::new()));
+    assert!(why.contains("no file chooser"), "{why}");
+    finished(thread);
+}
+
+#[test]
+fn a_chooser_too_old_for_folders_is_said_in_words_and_still_opens_files() {
+    let (endpoint, thread) = fake(|portal| {
+        portal.version(2);
+    });
+    let why = error_text(ask(endpoint, DialogKind::PickFolder, &FileDialog::new()));
+    assert!(why.contains("too old to pick folders (version 2"), "{why}");
+    finished(thread);
+    let (endpoint, thread) = fake(|portal| {
+        portal.version(2);
+        let (_, handle) = portal.open();
+        portal.response(PORTAL_NAME, &handle, 0, &["file:///a"]);
+    });
+    let chosen = ask(endpoint, DialogKind::OpenFiles, &FileDialog::new());
+    assert_eq!(chosen, Ok(Some(vec![PathBuf::from("/a")])));
+    finished(thread);
+}
+
+#[test]
+fn a_refused_dialog_is_the_portals_word() {
+    let (endpoint, thread) = fake(|portal| {
+        portal.version(4);
+        let call = portal.call();
+        portal.fail(&call, PORTAL_NAME, "org.freedesktop.portal.Error.Failed", "No backend");
+    });
+    let why = error_text(ask(endpoint, DialogKind::OpenFiles, &FileDialog::new()));
+    assert!(why.contains("org.freedesktop.portal.Error.Failed: No backend"), "{why}");
+    finished(thread);
+}
+
+#[test]
+fn a_refused_match_rule_ends_the_dialog() {
+    let (endpoint, thread) = fake(|portal| {
+        let call = portal.read().expect("AddMatch");
+        portal.fail(&call, "org.freedesktop.DBus", "org.freedesktop.DBus.Error.LimitsExceeded", "");
+    });
+    let why = error_text(ask(endpoint, DialogKind::OpenFiles, &FileDialog::new()));
+    assert!(why.contains("refused a request"), "{why}");
+    finished(thread);
+}
+
+#[test]
+fn the_portal_leaving_the_bus_ends_the_dialog() {
+    let (endpoint, thread) = fake(|portal| {
+        portal.version(4);
+        let (_, _) = portal.open();
+        // Someone else's names changing is nothing to it.
+        portal.signal(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameOwnerChanged",
+            vec![Value::text("org.example.Other"), Value::text(PORTAL_NAME), Value::text("")],
+        );
+        portal.signal(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameOwnerChanged",
+            vec![Value::text(PORTAL), Value::text(PORTAL_NAME), Value::text("")],
+        );
+    });
+    let why = error_text(ask(endpoint, DialogKind::OpenFiles, &FileDialog::new()));
+    assert!(why.contains("left the session bus"), "{why}");
+    finished(thread);
+}
+
+#[test]
+fn a_closed_bus_ends_the_dialog() {
+    let (endpoint, thread) = fake(|portal| {
+        portal.version(4);
+        let (_, _) = portal.open();
+    });
+    let why = error_text(ask(endpoint, DialogKind::OpenFiles, &FileDialog::new()));
+    assert!(why.contains("closed the connection"), "{why}");
+    finished(thread);
+}
+
+#[test]
+fn nonsense_from_the_bus_ends_the_dialog_with_an_error() {
+    let (endpoint, thread) = fake(|portal| {
+        portal.version(4);
+        let (_, _) = portal.open();
+        let _ = portal.stream.write_all(b"this is not a message....");
+        // Held open until the client has read it.
+        std::thread::sleep(Duration::from_millis(300));
+    });
+    let why = error_text(ask(endpoint, DialogKind::OpenFiles, &FileDialog::new()));
+    assert!(why.contains("a message that is wrong"), "{why}");
+    finished(thread);
+}
+
+#[test]
+fn a_portal_that_does_not_answer_in_time_ends_the_dialog() {
+    let (endpoint, thread) = fake(|portal| {
+        let _ = portal.read();
+        std::thread::sleep(Duration::from_millis(300));
+    });
+    let mut request =
+        Request::start(endpoint, DialogKind::OpenFiles, &FileDialog::new(), 1).expect("starts");
+    request.until = Some(Instant::now() - Duration::from_millis(1));
+    let why = error_text(drive(&mut request));
+    assert!(why.contains("did not answer in time"), "{why}");
+    drop(request);
+    finished(thread);
+}
+
+#[test]
+fn a_peer_in_the_other_byte_order_is_understood() {
+    let (endpoint, thread) = fake(|portal| {
+        portal.big = true;
+        portal.version(4);
+        let (_, handle) = portal.open();
+        portal.response(PORTAL_NAME, &handle, 0, &["file:///tmp/big.wav"]);
+    });
+    let chosen = ask(endpoint, DialogKind::OpenFiles, &FileDialog::new());
+    assert_eq!(chosen, Ok(Some(vec![PathBuf::from("/tmp/big.wav")])));
+    finished(thread);
+}
+
+#[test]
+fn cancelling_closes_the_portals_request() {
+    let (endpoint, thread) = fake(|portal| {
+        portal.version(4);
+        let (_, handle) = portal.open();
+        let close = portal.read().expect("the request is closed");
+        assert_eq!(close.member.as_deref(), Some("Close"));
+        assert_eq!(close.interface.as_deref(), Some("org.freedesktop.portal.Request"));
+        assert_eq!(close.path.as_deref(), Some(handle.as_str()));
+        assert_eq!(close.destination.as_deref(), Some(PORTAL_NAME));
+        assert_eq!(close.flags & 1, 1, "no reply is expected");
+    });
+    let mut request =
+        Request::start(endpoint, DialogKind::OpenFiles, &FileDialog::new(), 1).expect("starts");
+    // Until the request has a path there is nothing to close: it is waited
+    // for.
+    let end = Instant::now() + LIMIT;
+    while request.handle.is_none() {
+        assert!(matches!(request.poll(), Ok(Poll::Pending)));
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    request.cancel();
+    drop(request);
+    finished(thread);
+}
+
+#[test]
+fn cancelling_before_the_request_has_a_path_waits_for_it() {
+    let (endpoint, thread) = fake(|portal| {
+        portal.version(4);
+        let call = portal.call();
+        let token = call.body[2].lookup("handle_token").and_then(Value::as_str).expect("a token");
+        let handle = format!("/org/freedesktop/portal/desktop/request/1_42/{token}");
+        std::thread::sleep(Duration::from_millis(100));
+        portal.reply(&call, PORTAL_NAME, vec![Value::Path(handle.clone())]);
+        let close = portal.read().expect("the request is closed");
+        assert_eq!(close.member.as_deref(), Some("Close"));
+        assert_eq!(close.path.as_deref(), Some(handle.as_str()));
+    });
+    let mut request =
+        Request::start(endpoint, DialogKind::OpenFiles, &FileDialog::new(), 1).expect("starts");
+    let end = Instant::now() + LIMIT;
+    while !matches!(request.state, State::Opening(_)) {
+        assert!(matches!(request.poll(), Ok(Poll::Pending)));
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    request.cancel();
+    drop(request);
+    finished(thread);
+}
+
+#[test]
+fn a_bus_that_cannot_be_reached_is_said_in_words() {
+    let why = match Request::start(
+        Endpoint::Address("unix:path=/nonexistent/for/a/test".into()),
+        DialogKind::OpenFiles,
+        &FileDialog::new(),
+        1,
+    ) {
+        Err(WindowError::DialogService(why)) => why,
+        Err(other) => panic!("{other:?}"),
+        Ok(_) => panic!("there is no bus there"),
+    };
+    assert!(why.contains("cannot be reached"), "{why}");
+    let why = match Request::start(
+        Endpoint::Address("tcp:host=h,port=1".into()),
+        DialogKind::OpenFiles,
+        &FileDialog::new(),
+        1,
+    ) {
+        Err(WindowError::DialogService(why)) => why,
+        Err(other) => panic!("{other:?}"),
+        Ok(_) => panic!("there is no bus there"),
+    };
+    assert!(why.contains("no Unix socket"), "{why}");
+}
+
+#[test]
+fn a_bus_that_refuses_the_user_is_said_in_words() {
+    let (ours, theirs) = UnixStream::pair().expect("a pair");
+    let thread = std::thread::spawn(move || {
+        let mut peer = Peer::new(theirs);
+        let _ = peer.line();
+        peer.stream.write_all(b"REJECTED EXTERNAL\r\n").expect("writes");
+    });
+    let why = match Request::start(Endpoint::Stream(ours), DialogKind::OpenFiles, &FileDialog::new(), 1) {
+        Err(WindowError::DialogService(why)) => why,
+        Err(other) => panic!("{other:?}"),
+        Ok(_) => panic!("refused"),
+    };
+    assert!(why.contains("refused to authenticate"), "{why}");
+    finished(thread);
+}

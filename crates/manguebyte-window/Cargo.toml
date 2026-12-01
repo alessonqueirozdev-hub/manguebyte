@@ -53,6 +53,7 @@ windows-sys = { version = "=0.61.2", features = [
 rustix = { version = "1", default-features = false, features = [
     "event",
     "net",
+    "process",
     "std",
     "system",
 ] }
