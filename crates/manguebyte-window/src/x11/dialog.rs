@@ -26,7 +26,7 @@ use x11rb::protocol::xproto::ConnectionExt as _;
 use super::wait::wait;
 use super::{EVENTS_PER_TURN, X11Platform, refused};
 use crate::dbus::connection::{BusError, Connection, Endpoint};
-use crate::dbus::message::{Kind, NO_REPLY_EXPECTED, Message};
+use crate::dbus::message::{Kind, Message, NO_REPLY_EXPECTED};
 use crate::dbus::wire::Value;
 use crate::dialog::{DialogKind, FileDialog, FileFilter};
 use crate::event::RawInput;
@@ -167,7 +167,9 @@ fn filter_value(filter: &FileFilter) -> Value {
 /// Windows.
 fn folder_value(folder: &Path) -> Option<Value> {
     use std::os::unix::ffi::OsStrExt as _;
-    let folder = std::path::absolute(folder).ok().filter(|folder| folder.is_dir())?;
+    let folder = std::path::absolute(folder)
+        .ok()
+        .filter(|folder| folder.is_dir())?;
     let mut bytes = folder.as_os_str().as_bytes().to_vec();
     if bytes.contains(&0) {
         return None;
@@ -219,7 +221,9 @@ fn options(kind: DialogKind, dialog: &FileDialog, token: &str) -> Vec<(String, V
 /// dialog asks for added, unless a file of that name exists: the system's
 /// dialog asked about overwriting the name it showed, not this one.
 fn with_default_extension(path: PathBuf, dialog: &FileDialog) -> PathBuf {
-    let Some(extension) = dialog.default_extension().filter(|extension| !extension.is_empty())
+    let Some(extension) = dialog
+        .default_extension()
+        .filter(|extension| !extension.is_empty())
     else {
         return path;
     };
@@ -252,13 +256,12 @@ fn failure(message: &Message, asked: bool) -> WindowError {
         .take(200)
         .collect();
     match name {
-        "org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.NameHasNoOwner" => {
-            service(
-                "no desktop portal answers on the session bus (org.freedesktop.portal.Desktop \
+        "org.freedesktop.DBus.Error.ServiceUnknown"
+        | "org.freedesktop.DBus.Error.NameHasNoOwner" => service(
+            "no desktop portal answers on the session bus (org.freedesktop.portal.Desktop \
                  is not running and cannot be started): install xdg-desktop-portal and the \
                  backend of your desktop",
-            )
-        }
+        ),
         "org.freedesktop.DBus.Error.UnknownInterface"
         | "org.freedesktop.DBus.Error.UnknownObject"
         | "org.freedesktop.DBus.Error.UnknownProperty"
@@ -529,7 +532,9 @@ impl Request {
                 Ok(Some(Some(paths)))
             }
             1 => Ok(Some(None)),
-            _ => Err(service("the desktop portal ended the dialog without an answer")),
+            _ => Err(service(
+                "the desktop portal ended the dialog without an answer",
+            )),
         }
     }
 
@@ -553,7 +558,8 @@ impl Request {
         if let (Some(owner), Some(handle)) = (self.owner.clone(), self.handle.clone()) {
             if !matches!(self.state, State::Done) {
                 let serial = self.connection.next_serial();
-                let mut close = Message::call(serial, &owner, &handle, REQUEST, "Close", Vec::new());
+                let mut close =
+                    Message::call(serial, &owner, &handle, REQUEST, "Close", Vec::new());
                 close.flags = NO_REPLY_EXPECTED;
                 // The bus may be gone: nothing is left to do about it.
                 let _ = self.connection.send(&close);
@@ -563,7 +569,7 @@ impl Request {
     }
 }
 
-/// Where the session bus is, in a test that has its own.
+// Where the session bus is, in a test that has its own.
 #[cfg(test)]
 thread_local! {
     static TEST_BUS: std::cell::RefCell<Option<Endpoint>> = const { std::cell::RefCell::new(None) };
@@ -624,13 +630,17 @@ impl X11Platform {
         // cannot run: waiting here would stop the host's interface for as
         // long as the person takes.
         if self.top.is_none() {
-            return Err(WindowError::Unavailable("file dialogs in a window inside a host"));
+            return Err(WindowError::Unavailable(
+                "file dialogs in a window inside a host",
+            ));
         }
         let window = self.id().ok_or(WindowError::Closed)?;
         let app = inner
             .application()
             .ok_or_else(|| refused("finding the application"))?;
-        let x11 = app.x11().ok_or_else(|| refused("finding the application"))?;
+        let x11 = app
+            .x11()
+            .ok_or_else(|| refused("finding the application"))?;
         let mut request = Request::start(session_bus(), kind, dialog, window)?;
         let _modal = Modal::enter(self, inner);
         loop {

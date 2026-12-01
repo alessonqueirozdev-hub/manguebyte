@@ -105,7 +105,10 @@ mod tests {
             targets("unix:abstract=/tmp/dbus-Ab12,guid=0123456789abcdef", run),
             [Target::Abstract(b"/tmp/dbus-Ab12".to_vec())]
         );
-        assert_eq!(targets("unix:runtime=yes", run), [path("/run/user/1000/bus")]);
+        assert_eq!(
+            targets("unix:runtime=yes", run),
+            [path("/run/user/1000/bus")]
+        );
         // Several, tried in order; other transports are skipped.
         assert_eq!(
             targets("tcp:host=h,port=1;unix:path=/a;unix:path=/b", run),

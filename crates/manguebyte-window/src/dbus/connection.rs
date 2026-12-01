@@ -142,7 +142,9 @@ impl Connection {
 
     /// Sends a message.
     pub(crate) fn send(&self, message: &Message) -> Result<(), BusError> {
-        let bytes = message.encode(false).map_err(|why| BusError(why.to_string()))?;
+        let bytes = message
+            .encode(false)
+            .map_err(|why| BusError(why.to_string()))?;
         self.write_all(&bytes)
     }
 
@@ -199,7 +201,9 @@ impl Connection {
         let line = self.line(deadline)?;
         if !line.starts_with("OK ") && line != "OK" {
             let shown: String = line.chars().take(80).collect();
-            return error(format!("the bus refused to authenticate this user: {shown}"));
+            return error(format!(
+                "the bus refused to authenticate this user: {shown}"
+            ));
         }
         // BEGIN, and the first message right behind it.
         let serial = self.next_serial();
@@ -212,7 +216,11 @@ impl Connection {
             Vec::new(),
         );
         let mut bytes = b"BEGIN\r\n".to_vec();
-        bytes.extend(hello.encode(false).map_err(|why| BusError(why.to_string()))?);
+        bytes.extend(
+            hello
+                .encode(false)
+                .map_err(|why| BusError(why.to_string()))?,
+        );
         self.write_all(&bytes)?;
         loop {
             self.fill_until_message(deadline)?;

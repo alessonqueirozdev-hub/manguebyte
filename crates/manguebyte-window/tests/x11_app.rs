@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use manguebyte_gfx::{IRect, Pixmap, Size};
 use manguebyte_window::{
     App, AppWindowOptions, Button, DragData, Event, Handled, Key, MAX_CLIPBOARD_UNITS,
-    MAX_ICON_SIDE, PhysicalPoint, PhysicalSize, RunEnd, TimerId, Window, WindowCx, WindowError,
+    MAX_ICON_SIDE, PhysicalPoint, PhysicalSize, RunEnd, TimerId, Window, WindowCx,
 };
 use x11rb::connection::Connection as _;
 use x11rb::properties::{WmHints, WmSizeHints};

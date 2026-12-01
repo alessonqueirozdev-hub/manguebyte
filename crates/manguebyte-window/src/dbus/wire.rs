@@ -276,7 +276,8 @@ impl Writer {
 
     fn number<const N: usize>(&mut self, little: [u8; N], big: [u8; N]) {
         self.pad(N);
-        self.bytes.extend_from_slice(if self.big { &big } else { &little });
+        self.bytes
+            .extend_from_slice(if self.big { &big } else { &little });
     }
 
     pub(crate) fn u32(&mut self, number: u32) {
@@ -506,7 +507,10 @@ impl<'a> Reader<'a> {
                 }
                 let element = &sig[1..];
                 self.align(alignment(element[0]))?;
-                let Some(end) = self.at.checked_add(length).filter(|&end| end <= self.bytes.len())
+                let Some(end) = self
+                    .at
+                    .checked_add(length)
+                    .filter(|&end| end <= self.bytes.len())
                 else {
                     return fail("an array that ends after its message");
                 };
@@ -627,7 +631,7 @@ mod tests {
             element: "x".into(),
             items: vec![Value::Int64(5)],
         };
-        assert_eq!(written(&[array.clone()], true), INT64_ARRAY_BIG);
+        assert_eq!(written(std::slice::from_ref(&array), true), INT64_ARRAY_BIG);
         let mut reader = Reader::new(&INT64_ARRAY_BIG, 0, true);
         assert_eq!(reader.value(b"ax"), Ok(array.clone()));
         assert!(reader.finished());
@@ -640,7 +644,10 @@ mod tests {
     #[test]
     fn the_specifications_variant_is_written_and_read_in_big_endian() {
         let variant = Value::variant(Value::UInt64(5));
-        assert_eq!(written(&[variant.clone()], true), UINT64_VARIANT_BIG);
+        assert_eq!(
+            written(std::slice::from_ref(&variant), true),
+            UINT64_VARIANT_BIG
+        );
         let mut reader = Reader::new(&UINT64_VARIANT_BIG, 0, true);
         assert_eq!(reader.value(b"v"), Ok(variant));
         assert!(reader.finished());
@@ -729,10 +736,21 @@ mod tests {
 
     #[test]
     fn signatures_are_checked() {
-        for good in ["", "y", "a{sv}", "(us)", "a(sa(us))", "ssa{sv}", "v", "a{s(a{sv})}"] {
+        for good in [
+            "",
+            "y",
+            "a{sv}",
+            "(us)",
+            "a(sa(us))",
+            "ssa{sv}",
+            "v",
+            "a{s(a{sv})}",
+        ] {
             assert!(is_signature(good.as_bytes()), "{good}");
         }
-        for bad in ["a", "(", "()", "(u", "a{vs}", "a{s}", "a{sv", "z", "u)", "{sv}x}"] {
+        for bad in [
+            "a", "(", "()", "(u", "a{vs}", "a{s}", "a{sv", "z", "u)", "{sv}x}",
+        ] {
             assert!(!is_signature(bad.as_bytes()), "{bad}");
         }
         assert!(!is_signature(&[b'y'; 256]));
@@ -759,19 +777,43 @@ mod tests {
         let long = [0xFF, 0xFF, 0xFF, 0x7F, b'a', 0];
         assert!(Reader::new(&long, 0, false).value(b"s").is_err());
         // A string with no nul, with a nul inside, and not UTF-8.
-        assert!(Reader::new(&[1, 0, 0, 0, b'a', b'b'], 0, false).value(b"s").is_err());
-        assert!(Reader::new(&[1, 0, 0, 0, 0, 0], 0, false).value(b"s").is_err());
-        assert!(Reader::new(&[1, 0, 0, 0, 0xFF, 0], 0, false).value(b"s").is_err());
+        assert!(
+            Reader::new(&[1, 0, 0, 0, b'a', b'b'], 0, false)
+                .value(b"s")
+                .is_err()
+        );
+        assert!(
+            Reader::new(&[1, 0, 0, 0, 0, 0], 0, false)
+                .value(b"s")
+                .is_err()
+        );
+        assert!(
+            Reader::new(&[1, 0, 0, 0, 0xFF, 0], 0, false)
+                .value(b"s")
+                .is_err()
+        );
         // A boolean of 2, padding that is not nul, a file descriptor.
         assert!(Reader::new(&[2, 0, 0, 0], 0, false).value(b"b").is_err());
-        assert!(Reader::new(&[1, 1, 0, 0, 5, 0, 0, 0], 0, false).values("yu").is_err());
+        assert!(
+            Reader::new(&[1, 1, 0, 0, 5, 0, 0, 0], 0, false)
+                .values("yu")
+                .is_err()
+        );
         assert!(Reader::new(&[0, 0, 0, 0], 0, false).value(b"h").is_err());
         // An array longer than its message, one longer than the limit, and
         // elements that run past the length.
-        assert!(Reader::new(&[8, 0, 0, 0, 0, 0, 0, 0], 0, false).value(b"ay").is_err());
+        assert!(
+            Reader::new(&[8, 0, 0, 0, 0, 0, 0, 0], 0, false)
+                .value(b"ay")
+                .is_err()
+        );
         let huge = (MAX_ARRAY as u32 + 1).to_le_bytes();
         assert!(Reader::new(&huge, 0, false).value(b"ay").is_err());
-        assert!(Reader::new(&[3, 0, 0, 0, 1, 2, 3, 0], 0, false).value(b"au").is_err());
+        assert!(
+            Reader::new(&[3, 0, 0, 0, 1, 2, 3, 0], 0, false)
+                .value(b"au")
+                .is_err()
+        );
         // A variant nested without end.
         let mut nested = Vec::new();
         for _ in 0..80 {
@@ -790,7 +832,10 @@ mod tests {
             false,
         );
         for end in 0..body.len() {
-            assert!(Reader::new(&body[..end], 0, false).value(b"a{sv}").is_err(), "{end}");
+            assert!(
+                Reader::new(&body[..end], 0, false).value(b"a{sv}").is_err(),
+                "{end}"
+            );
         }
         assert!(Reader::new(&body, 0, false).value(b"a{sv}").is_ok());
     }

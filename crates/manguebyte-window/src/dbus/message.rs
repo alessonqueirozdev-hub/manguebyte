@@ -271,10 +271,8 @@ impl Message {
                     Value::Signature(sig) => signature.clone_from(sig),
                     _ => return Err(wrong()),
                 },
-                UNIX_FDS => {
-                    if value.as_u32() != Some(0) {
-                        return Err(WireError("a message that passes file descriptors"));
-                    }
+                UNIX_FDS if value.as_u32() != Some(0) => {
+                    return Err(WireError("a message that passes file descriptors"));
                 }
                 // Fields this client does not know are skipped.
                 _ => {}
@@ -382,7 +380,9 @@ mod tests {
             reply_serial: Some(3),
             sender: Some(":1.9".into()),
             destination: Some(":1.42".into()),
-            body: vec![Value::Path("/org/freedesktop/portal/desktop/request/1_42/t".into())],
+            body: vec![Value::Path(
+                "/org/freedesktop/portal/desktop/request/1_42/t".into(),
+            )],
             ..Message::blank(Kind::MethodReturn, 12)
         };
         let error = Message {

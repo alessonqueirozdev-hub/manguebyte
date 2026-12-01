@@ -69,7 +69,10 @@ fn an_open_dialog_sends_its_filters_and_flags() {
         panic!("filters are sent");
     };
     assert_eq!(element, "(sa(us))");
-    assert_eq!(patterns(&items[0]), ["*.[wW][aA][vV]", "*.[fF][lL][aA][cC]"]);
+    assert_eq!(
+        patterns(&items[0]),
+        ["*.[wW][aA][vV]", "*.[fF][lL][aA][cC]"]
+    );
     assert_eq!(patterns(&items[1]), ["*"]);
     // The first is the one chosen at the start.
     assert_eq!(get(&sent, "current_filter"), Some(&items[0]));
@@ -107,7 +110,13 @@ fn a_save_dialog_sends_the_name_and_the_folder_if_it_is_there() {
     assert_eq!(items, &[Value::Byte(b'/'), Value::Byte(0)]);
     // A folder that is not there is left to the portal.
     let missing = FileDialog::new().in_folder("/no/such/folder/for/a/test");
-    assert_eq!(get(&options(DialogKind::SaveFile, &missing, "t"), "current_folder"), None);
+    assert_eq!(
+        get(
+            &options(DialogKind::SaveFile, &missing, "t"),
+            "current_folder"
+        ),
+        None
+    );
     // A relative one is made absolute.
     let here = FileDialog::new().in_folder(".");
     let sent = options(DialogKind::OpenFiles, &here, "t");
@@ -128,10 +137,16 @@ fn a_name_with_no_extension_gets_the_first_filters_unless_that_file_exists() {
         made("song.mbpreset")
     );
     // A name with an extension is the person's.
-    assert_eq!(with_default_extension(made("song.txt"), &dialog), made("song.txt"));
+    assert_eq!(
+        with_default_extension(made("song.txt"), &dialog),
+        made("song.txt")
+    );
     // The file that would be overwritten without the person being asked.
     std::fs::write(made("taken.mbpreset"), b"x").expect("a file");
-    assert_eq!(with_default_extension(made("taken"), &dialog), made("taken"));
+    assert_eq!(
+        with_default_extension(made("taken"), &dialog),
+        made("taken")
+    );
     // No filter, no extension.
     assert_eq!(
         with_default_extension(made("song"), &FileDialog::new()),
@@ -148,13 +163,25 @@ fn failures_are_said_in_words() {
         reply_serial: Some(1),
         ..Message::call(1, "a.b", "/a", "a.b", "M", Vec::new())
     };
-    let unknown = failure(&error("org.freedesktop.DBus.Error.ServiceUnknown", "x"), true);
-    assert!(unknown.to_string().contains("no desktop portal"), "{unknown}");
+    let unknown = failure(
+        &error("org.freedesktop.DBus.Error.ServiceUnknown", "x"),
+        true,
+    );
+    assert!(
+        unknown.to_string().contains("no desktop portal"),
+        "{unknown}"
+    );
     let none = failure(&error("org.freedesktop.DBus.Error.InvalidArgs", "x"), true);
     assert!(none.to_string().contains("no file chooser"), "{none}");
     // The same error to a dialog's own request is the portal's word.
-    let invalid = failure(&error("org.freedesktop.DBus.Error.InvalidArgs", "bad\noption"), false);
-    assert!(invalid.to_string().contains("InvalidArgs: badoption"), "{invalid}");
+    let invalid = failure(
+        &error("org.freedesktop.DBus.Error.InvalidArgs", "bad\noption"),
+        false,
+    );
+    assert!(
+        invalid.to_string().contains("InvalidArgs: badoption"),
+        "{invalid}"
+    );
     assert!(matches!(invalid, WindowError::DialogService(_)));
 }
 
@@ -249,7 +276,14 @@ impl Peer {
         });
     }
 
-    fn signal(&mut self, sender: &str, path: &str, interface: &str, member: &str, body: Vec<Value>) {
+    fn signal(
+        &mut self,
+        sender: &str,
+        path: &str,
+        interface: &str,
+        member: &str,
+        body: Vec<Value>,
+    ) {
         self.send(Message {
             kind: Kind::Signal,
             path: Some(path.into()),
@@ -263,7 +297,10 @@ impl Peer {
 
     /// The authentication and `Hello`.
     fn handshake(&mut self) {
-        assert_eq!(self.read_nul_and_auth(), format!("AUTH EXTERNAL {}", external_for_this_user()));
+        assert_eq!(
+            self.read_nul_and_auth(),
+            format!("AUTH EXTERNAL {}", external_for_this_user())
+        );
         self.stream
             .write_all(b"OK 0123456789abcdef0123456789abcdef\r\n")
             .expect("writes");
@@ -276,7 +313,9 @@ impl Peer {
 
     fn read_nul_and_auth(&mut self) -> String {
         let line = self.line();
-        line.strip_prefix('\0').expect("a nul byte first").to_owned()
+        line.strip_prefix('\0')
+            .expect("a nul byte first")
+            .to_owned()
     }
 
     /// The next call that is not a match rule, which are answered.
@@ -295,11 +334,24 @@ impl Peer {
     fn version(&mut self, version: u32) {
         let call = self.call();
         assert_eq!(call.member.as_deref(), Some("Get"));
-        assert_eq!(call.destination.as_deref(), Some("org.freedesktop.portal.Desktop"));
-        assert_eq!(call.interface.as_deref(), Some("org.freedesktop.DBus.Properties"));
-        assert_eq!(call.body[0], Value::text("org.freedesktop.portal.FileChooser"));
+        assert_eq!(
+            call.destination.as_deref(),
+            Some("org.freedesktop.portal.Desktop")
+        );
+        assert_eq!(
+            call.interface.as_deref(),
+            Some("org.freedesktop.DBus.Properties")
+        );
+        assert_eq!(
+            call.body[0],
+            Value::text("org.freedesktop.portal.FileChooser")
+        );
         assert_eq!(call.body[1], Value::text("version"));
-        self.reply(&call, PORTAL_NAME, vec![Value::variant(Value::UInt32(version))]);
+        self.reply(
+            &call,
+            PORTAL_NAME,
+            vec![Value::variant(Value::UInt32(version))],
+        );
     }
 
     /// Takes the dialog's call, answers with the request's path, and gives
@@ -307,7 +359,10 @@ impl Peer {
     fn open(&mut self) -> (Message, String) {
         let call = self.call();
         let options = call.body[2].clone();
-        let token = options.lookup("handle_token").and_then(Value::as_str).expect("a token");
+        let token = options
+            .lookup("handle_token")
+            .and_then(Value::as_str)
+            .expect("a token");
         let handle = format!("/org/freedesktop/portal/desktop/request/1_42/{token}");
         self.reply(&call, PORTAL_NAME, vec![Value::Path(handle.clone())]);
         (call, handle)
@@ -392,8 +447,14 @@ fn a_dialog_asks_the_portal_and_returns_what_was_chosen() {
         portal.version(4);
         let (call, handle) = portal.open();
         assert_eq!(call.member.as_deref(), Some("OpenFile"));
-        assert_eq!(call.interface.as_deref(), Some("org.freedesktop.portal.FileChooser"));
-        assert_eq!(call.path.as_deref(), Some("/org/freedesktop/portal/desktop"));
+        assert_eq!(
+            call.interface.as_deref(),
+            Some("org.freedesktop.portal.FileChooser")
+        );
+        assert_eq!(
+            call.path.as_deref(),
+            Some("/org/freedesktop/portal/desktop")
+        );
         // The parent is the window as X11 hexadecimal; the title is ours.
         assert_eq!(call.body[0], Value::text("x11:2a"));
         assert_eq!(call.body[1], Value::text("Add samples"));
@@ -405,7 +466,10 @@ fn a_dialog_asks_the_portal_and_returns_what_was_chosen() {
             PORTAL_NAME,
             &handle,
             0,
-            &["file:///tmp/a%20b.wav", "file://localhost/tmp/%C3%B3rg%C3%A3o.flac"],
+            &[
+                "file:///tmp/a%20b.wav",
+                "file://localhost/tmp/%C3%B3rg%C3%A3o.flac",
+            ],
         );
     });
     let dialog = FileDialog::new()
@@ -461,14 +525,27 @@ fn a_save_gets_the_default_extension() {
         portal.version(4);
         let (call, handle) = portal.open();
         assert_eq!(call.member.as_deref(), Some("SaveFile"));
-        assert_eq!(call.body[2].lookup("current_name"), Some(&Value::text("organ")));
-        portal.response(PORTAL_NAME, &handle, 0, &["file:///nonexistent-folder/organ"]);
+        assert_eq!(
+            call.body[2].lookup("current_name"),
+            Some(&Value::text("organ"))
+        );
+        portal.response(
+            PORTAL_NAME,
+            &handle,
+            0,
+            &["file:///nonexistent-folder/organ"],
+        );
     });
     let dialog = FileDialog::new()
         .with_filter("Organ", ["mborgan"])
         .with_file_name("organ");
     let chosen = ask(endpoint, DialogKind::SaveFile, &dialog);
-    assert_eq!(chosen, Ok(Some(vec![PathBuf::from("/nonexistent-folder/organ.mborgan")])));
+    assert_eq!(
+        chosen,
+        Ok(Some(vec![PathBuf::from(
+            "/nonexistent-folder/organ.mborgan"
+        )]))
+    );
     finished(thread);
 }
 
@@ -477,7 +554,10 @@ fn the_answer_may_come_before_the_requests_path() {
     let (endpoint, thread) = fake(|portal| {
         portal.version(4);
         let call = portal.call();
-        let token = call.body[2].lookup("handle_token").and_then(Value::as_str).expect("a token");
+        let token = call.body[2]
+            .lookup("handle_token")
+            .and_then(Value::as_str)
+            .expect("a token");
         let handle = format!("/org/freedesktop/portal/desktop/request/1_42/{token}");
         // The signal, and then the reply that names the request.
         portal.response(PORTAL_NAME, &handle, 0, &["file:///tmp/early.wav"]);
@@ -496,11 +576,19 @@ fn an_answer_from_anyone_but_the_portal_or_about_another_request_is_ignored() {
         // Another program on the bus, and the right sender about another
         // request: neither is the person's answer.
         portal.response(":1.99", &handle, 0, &["file:///etc/shadow"]);
-        portal.response(PORTAL_NAME, "/org/freedesktop/portal/desktop/request/1_42/other", 0, &["file:///etc/passwd"]);
+        portal.response(
+            PORTAL_NAME,
+            "/org/freedesktop/portal/desktop/request/1_42/other",
+            0,
+            &["file:///etc/passwd"],
+        );
         // The portal's own: cancelled.
         portal.response(PORTAL_NAME, &handle, 1, &[]);
     });
-    assert_eq!(ask(endpoint, DialogKind::OpenFiles, &FileDialog::new()), Ok(None));
+    assert_eq!(
+        ask(endpoint, DialogKind::OpenFiles, &FileDialog::new()),
+        Ok(None)
+    );
     finished(thread);
 }
 
@@ -508,8 +596,16 @@ fn an_answer_from_anyone_but_the_portal_or_about_another_request_is_ignored() {
 fn what_is_not_a_chosen_file_is_an_error() {
     for (code, uris, wanted) in [
         (2, &[][..], "without an answer"),
-        (0, &["https://example.com/a.wav"][..], "not a file on this machine"),
-        (0, &["file://elsewhere/tmp/a.wav"][..], "not a file on this machine"),
+        (
+            0,
+            &["https://example.com/a.wav"][..],
+            "not a file on this machine",
+        ),
+        (
+            0,
+            &["file://elsewhere/tmp/a.wav"][..],
+            "not a file on this machine",
+        ),
     ] {
         let (endpoint, thread) = fake(move |portal| {
             portal.version(4);
@@ -577,10 +673,18 @@ fn a_refused_dialog_is_the_portals_word() {
     let (endpoint, thread) = fake(|portal| {
         portal.version(4);
         let call = portal.call();
-        portal.fail(&call, PORTAL_NAME, "org.freedesktop.portal.Error.Failed", "No backend");
+        portal.fail(
+            &call,
+            PORTAL_NAME,
+            "org.freedesktop.portal.Error.Failed",
+            "No backend",
+        );
     });
     let why = error_text(ask(endpoint, DialogKind::OpenFiles, &FileDialog::new()));
-    assert!(why.contains("org.freedesktop.portal.Error.Failed: No backend"), "{why}");
+    assert!(
+        why.contains("org.freedesktop.portal.Error.Failed: No backend"),
+        "{why}"
+    );
     finished(thread);
 }
 
@@ -588,7 +692,12 @@ fn a_refused_dialog_is_the_portals_word() {
 fn a_refused_match_rule_ends_the_dialog() {
     let (endpoint, thread) = fake(|portal| {
         let call = portal.read().expect("AddMatch");
-        portal.fail(&call, "org.freedesktop.DBus", "org.freedesktop.DBus.Error.LimitsExceeded", "");
+        portal.fail(
+            &call,
+            "org.freedesktop.DBus",
+            "org.freedesktop.DBus.Error.LimitsExceeded",
+            "",
+        );
     });
     let why = error_text(ask(endpoint, DialogKind::OpenFiles, &FileDialog::new()));
     assert!(why.contains("refused a request"), "{why}");
@@ -606,14 +715,22 @@ fn the_portal_leaving_the_bus_ends_the_dialog() {
             "/org/freedesktop/DBus",
             "org.freedesktop.DBus",
             "NameOwnerChanged",
-            vec![Value::text("org.example.Other"), Value::text(PORTAL_NAME), Value::text("")],
+            vec![
+                Value::text("org.example.Other"),
+                Value::text(PORTAL_NAME),
+                Value::text(""),
+            ],
         );
         portal.signal(
             "org.freedesktop.DBus",
             "/org/freedesktop/DBus",
             "org.freedesktop.DBus",
             "NameOwnerChanged",
-            vec![Value::text(PORTAL), Value::text(PORTAL_NAME), Value::text("")],
+            vec![
+                Value::text(PORTAL),
+                Value::text(PORTAL_NAME),
+                Value::text(""),
+            ],
         );
     });
     let why = error_text(ask(endpoint, DialogKind::OpenFiles, &FileDialog::new()));
@@ -681,7 +798,10 @@ fn cancelling_closes_the_portals_request() {
         let (_, handle) = portal.open();
         let close = portal.read().expect("the request is closed");
         assert_eq!(close.member.as_deref(), Some("Close"));
-        assert_eq!(close.interface.as_deref(), Some("org.freedesktop.portal.Request"));
+        assert_eq!(
+            close.interface.as_deref(),
+            Some("org.freedesktop.portal.Request")
+        );
         assert_eq!(close.path.as_deref(), Some(handle.as_str()));
         assert_eq!(close.destination.as_deref(), Some(PORTAL_NAME));
         assert_eq!(close.flags & 1, 1, "no reply is expected");
@@ -706,7 +826,10 @@ fn cancelling_before_the_request_has_a_path_waits_for_it() {
     let (endpoint, thread) = fake(|portal| {
         portal.version(4);
         let call = portal.call();
-        let token = call.body[2].lookup("handle_token").and_then(Value::as_str).expect("a token");
+        let token = call.body[2]
+            .lookup("handle_token")
+            .and_then(Value::as_str)
+            .expect("a token");
         let handle = format!("/org/freedesktop/portal/desktop/request/1_42/{token}");
         std::thread::sleep(Duration::from_millis(100));
         portal.reply(&call, PORTAL_NAME, vec![Value::Path(handle.clone())]);
@@ -759,9 +882,16 @@ fn a_bus_that_refuses_the_user_is_said_in_words() {
     let thread = std::thread::spawn(move || {
         let mut peer = Peer::new(theirs);
         let _ = peer.line();
-        peer.stream.write_all(b"REJECTED EXTERNAL\r\n").expect("writes");
+        peer.stream
+            .write_all(b"REJECTED EXTERNAL\r\n")
+            .expect("writes");
     });
-    let why = match Request::start(Endpoint::Stream(ours), DialogKind::OpenFiles, &FileDialog::new(), 1) {
+    let why = match Request::start(
+        Endpoint::Stream(ours),
+        DialogKind::OpenFiles,
+        &FileDialog::new(),
+        1,
+    ) {
         Err(WindowError::DialogService(why)) => why,
         Err(other) => panic!("{other:?}"),
         Ok(_) => panic!("refused"),
@@ -927,10 +1057,18 @@ impl Service {
         assert_eq!(get.member.as_deref(), Some("Get"));
         self.reply(&get, vec![Value::variant(Value::UInt32(version))]);
         let call = self.call();
-        let token = call.body[2].lookup("handle_token").and_then(Value::as_str).expect("a token");
+        let token = call.body[2]
+            .lookup("handle_token")
+            .and_then(Value::as_str)
+            .expect("a token");
         // What the portal does: the caller's name without its colon and
         // with underscores for dots, and the token.
-        let sender = call.sender.as_deref().expect("a sender").trim_start_matches(':').replace('.', "_");
+        let sender = call
+            .sender
+            .as_deref()
+            .expect("a sender")
+            .trim_start_matches(':')
+            .replace('.', "_");
         let handle = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
         self.reply(&call, vec![Value::Path(handle.clone())]);
         (call, handle)
@@ -1051,4 +1189,346 @@ fn a_real_bus_tells_the_portal_when_the_dialog_is_cancelled() {
     assert_eq!(close.member.as_deref(), Some("Close"));
     assert_eq!(close.path.as_deref(), Some(handle.as_str()));
     drop(request);
+}
+
+// ---------------------------------------------------------------------------
+// An application window on a real X server, and a fake portal on a private
+// bus. They are ignored unless asked for: run them on a server nobody is
+// using, as the Window probe (X11) job does.
+//
+//     xvfb-run -a -s "-screen 0 2560x2560x24" \
+//         cargo test -p manguebyte-window --lib -- --ignored x11::dialog
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use manguebyte_gfx::Size;
+use x11rb::connection::Connection as _;
+use x11rb::protocol::xproto::{BUTTON_PRESS_EVENT, ButtonPressEvent, EventMask};
+use x11rb::rust_connection::RustConnection;
+
+use crate::app::{App, AppWindowOptions, RunEnd};
+use crate::event::{Event, Handled, TimerId};
+use crate::window::{Window, WindowCx};
+
+const ASK: TimerId = TimerId(1);
+const WATCH: TimerId = TimerId(9);
+
+/// What an application window with a dialog went through.
+#[derive(Default)]
+struct Shared {
+    /// 0 before the dialog, 1 while it is open, 2 after.
+    phase: Cell<u8>,
+    /// The application's timer ticks so far, and when the dialog opened.
+    ticks: Cell<u32>,
+    opened_at: Cell<u32>,
+    during: Cell<u32>,
+    result: RefCell<Option<Result<Option<Vec<PathBuf>>, WindowError>>>,
+    events: RefCell<Vec<Event>>,
+}
+
+struct Outcome {
+    shared: Rc<Shared>,
+    end: Result<RunEnd, WindowError>,
+}
+
+/// Opens an application window, asks `ask` of it from its handler on a
+/// timer, and runs the application's loop. `watch` is called on every tick
+/// of the application's own timer, with the dialog's phase in `shared`.
+/// The window is closed after the dialog unless `watch` closes it.
+fn scenario(
+    bus: &Daemon,
+    ask: impl Fn(&WindowCx<'_>) -> Result<Option<Vec<PathBuf>>, WindowError> + 'static,
+    keep_open: bool,
+    mut watch: impl FnMut(&App, &Window, &Shared) + 'static,
+) -> Outcome {
+    // The window asks this bus, not the person's.
+    use_bus_once(Endpoint::Address(bus.address.clone()));
+    let app = App::new().expect("an X server");
+    let shared = Rc::new(Shared::default());
+    let handler = {
+        let shared = Rc::clone(&shared);
+        move |cx: &WindowCx<'_>, event: Event| {
+            shared.events.borrow_mut().push(event);
+            if event == Event::Timer(ASK) && shared.phase.get() == 0 {
+                cx.kill_timer(ASK);
+                shared.phase.set(1);
+                shared.opened_at.set(shared.ticks.get());
+                let result = ask(cx);
+                shared
+                    .during
+                    .set(shared.ticks.get() - shared.opened_at.get());
+                *shared.result.borrow_mut() = Some(result);
+                shared.phase.set(2);
+                if !keep_open {
+                    cx.close();
+                }
+            }
+            Handled::Yes
+        }
+    };
+    let window = Rc::new(
+        app.open_window(
+            AppWindowOptions::new("Dialog", Size::new(120.0, 80.0)),
+            handler,
+        )
+        .expect("a window"),
+    );
+    window.set_timer(ASK, 10).expect("a timer");
+    {
+        let (shared, window) = (Rc::clone(&shared), Rc::clone(&window));
+        app.set_timer(WATCH, 10, move |app: &App| {
+            shared.ticks.set(shared.ticks.get() + 1);
+            watch(app, &window, &shared);
+        })
+        .expect("a timer");
+    }
+    // Neither a dialog nor a test may hang the run.
+    let guard = Instant::now() + LIMIT;
+    {
+        let window = Rc::clone(&window);
+        app.set_timer(TimerId(8), 100, move |app: &App| {
+            if Instant::now() > guard {
+                window.close();
+                app.quit();
+            }
+        })
+        .expect("a timer");
+    }
+    let end = app.run();
+    // The timers hold the window, which holds the application.
+    app.kill_timer(WATCH);
+    app.kill_timer(TimerId(8));
+    Outcome { shared, end }
+}
+
+fn xid_of(parent: &Value) -> u32 {
+    let text = parent.as_str().expect("a string");
+    u32::from_str_radix(text.strip_prefix("x11:").expect("an X11 parent"), 16).expect("hex")
+}
+
+#[test]
+#[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
+fn the_application_goes_on_while_a_dialog_is_open_and_gets_the_answer() {
+    let Some(bus) = daemon(false) else { return };
+    let thread = portal(&bus.address, |portal| {
+        let (call, handle) = portal.open(4);
+        // The person takes their time.
+        std::thread::sleep(Duration::from_millis(400));
+        portal.respond(&call, &handle, 0, &["file:///tmp/organ.mborgan"]);
+        call
+    });
+    let outcome = scenario(
+        &bus,
+        |cx| {
+            cx.open_files(
+                &FileDialog::new()
+                    .with_title("Open organ")
+                    .with_filter("Organs", ["mborgan"]),
+            )
+        },
+        false,
+        |_, _, _| {},
+    );
+    let call = thread.join().expect("the portal's script");
+    assert_eq!(outcome.end, Ok(RunEnd::LastWindowClosed));
+    assert_eq!(
+        *outcome.shared.result.borrow(),
+        Some(Ok(Some(vec![PathBuf::from("/tmp/organ.mborgan")])))
+    );
+    // The application's timer ticked inside the call, about every 10 ms
+    // for 400 ms.
+    assert!(
+        outcome.shared.during.get() >= 10,
+        "{} ticks",
+        outcome.shared.during.get()
+    );
+    // The parent is the application window.
+    assert_eq!(
+        call.body[0].as_str().map(|text| text.starts_with("x11:")),
+        Some(true)
+    );
+    assert_eq!(call.body[1], Value::text("Open organ"));
+}
+
+#[test]
+#[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
+fn the_parent_is_the_window_and_cancelling_gives_nothing() {
+    let Some(bus) = daemon(false) else { return };
+    let thread = portal(&bus.address, |portal| {
+        let (call, handle) = portal.open(4);
+        portal.respond(&call, &handle, 1, &[]);
+        call
+    });
+    let xid = Rc::new(Cell::new(0));
+    let noted = Rc::clone(&xid);
+    let outcome = scenario(
+        &bus,
+        move |cx| {
+            noted.set(u32::try_from(cx.raw_handle().expect("open")).expect("an X id"));
+            cx.save_file(&FileDialog::new())
+                .map(|path| path.map(|path| vec![path]))
+        },
+        false,
+        |_, _, _| {},
+    );
+    let call = thread.join().expect("the portal's script");
+    assert_eq!(*outcome.shared.result.borrow(), Some(Ok(None)));
+    assert_eq!(call.member.as_deref(), Some("SaveFile"));
+    assert_eq!(xid_of(&call.body[0]), xid.get());
+}
+
+#[test]
+#[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
+fn a_bus_with_no_portal_gives_a_clear_error_and_the_window_goes_on() {
+    let Some(bus) = daemon(false) else { return };
+    let outcome = scenario(
+        &bus,
+        |cx| {
+            cx.pick_folder(&FileDialog::new())
+                .map(|path| path.map(|path| vec![path]))
+        },
+        false,
+        |_, _, _| {},
+    );
+    let result = outcome.shared.result.borrow().clone();
+    let Some(Err(WindowError::DialogService(why))) = result else {
+        panic!("{result:?}");
+    };
+    assert!(why.contains("no desktop portal answers"), "{why}");
+    assert_eq!(outcome.end, Ok(RunEnd::LastWindowClosed));
+}
+
+#[test]
+#[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
+fn closing_the_window_closes_the_dialog() {
+    let Some(bus) = daemon(false) else { return };
+    let thread = portal(&bus.address, |portal| {
+        let (_, handle) = portal.open(4);
+        // No answer: the next thing the portal hears is the close.
+        let close = portal.call();
+        (handle, close)
+    });
+    let outcome = scenario(
+        &bus,
+        |cx| cx.open_files(&FileDialog::new()),
+        true,
+        |_, window, shared| {
+            if shared.phase.get() == 1 && shared.ticks.get() - shared.opened_at.get() >= 20 {
+                window.close();
+            }
+        },
+    );
+    let (handle, close) = thread.join().expect("the portal's script");
+    assert_eq!(close.member.as_deref(), Some("Close"));
+    assert_eq!(close.path.as_deref(), Some(handle.as_str()));
+    assert_eq!(*outcome.shared.result.borrow(), Some(Ok(None)));
+    assert_eq!(outcome.end, Ok(RunEnd::LastWindowClosed));
+}
+
+#[test]
+#[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
+fn asking_the_application_to_quit_closes_the_dialog() {
+    let Some(bus) = daemon(false) else { return };
+    let thread = portal(&bus.address, |portal| {
+        let (_, handle) = portal.open(4);
+        (handle, portal.call())
+    });
+    let outcome = scenario(
+        &bus,
+        |cx| cx.open_files(&FileDialog::new()),
+        true,
+        |app, _, shared| {
+            if shared.phase.get() == 1 && shared.ticks.get() - shared.opened_at.get() >= 20 {
+                app.quit();
+            }
+        },
+    );
+    let (handle, close) = thread.join().expect("the portal's script");
+    assert_eq!(close.member.as_deref(), Some("Close"));
+    assert_eq!(close.path.as_deref(), Some(handle.as_str()));
+    assert_eq!(*outcome.shared.result.borrow(), Some(Ok(None)));
+    assert_eq!(outcome.end, Ok(RunEnd::Quit));
+}
+
+/// A press of the primary button on `window`, as a program sends one to
+/// another's window.
+fn press(connection: &RustConnection, window: u32) {
+    let root = connection.setup().roots[0].root;
+    let event = ButtonPressEvent {
+        response_type: BUTTON_PRESS_EVENT,
+        detail: 1,
+        sequence: 0,
+        time: 0,
+        root,
+        event: window,
+        child: 0,
+        root_x: 5,
+        root_y: 5,
+        event_x: 5,
+        event_y: 5,
+        state: 0u16.into(),
+        same_screen: true,
+    };
+    connection
+        .send_event(false, window, EventMask::BUTTON_PRESS, event)
+        .expect("sent");
+    connection.flush().expect("sent");
+}
+
+#[test]
+#[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
+fn the_window_takes_no_pointer_input_while_a_dialog_is_open() {
+    let Some(bus) = daemon(false) else { return };
+    let thread = portal(&bus.address, |portal| {
+        let (call, handle) = portal.open(4);
+        // The person clicks the window the dialog is for, as far as the
+        // server is concerned.
+        let other = RustConnection::connect(None).expect("an X server").0;
+        press(&other, xid_of(&call.body[0]));
+        std::thread::sleep(Duration::from_millis(300));
+        portal.respond(&call, &handle, 1, &[]);
+    });
+    let control = RustConnection::connect(None).expect("an X server").0;
+    let window_id = Rc::new(Cell::new(0));
+    let noted = Rc::clone(&window_id);
+    let after = Cell::new(None);
+    let outcome = scenario(
+        &bus,
+        move |cx| {
+            noted.set(u32::try_from(cx.raw_handle().expect("open")).expect("an X id"));
+            cx.open_files(&FileDialog::new())
+        },
+        true,
+        move |_, window, shared| {
+            if shared.phase.get() != 2 {
+                return;
+            }
+            // Whatever waited for the handler is delivered at once. Then
+            // the same press from the person is delivered: the way the
+            // test sends it works.
+            let since = after.get().unwrap_or(shared.ticks.get());
+            after.set(Some(since));
+            let waited = shared.ticks.get() - since;
+            if waited == 10 {
+                press(&control, window_id.get());
+            }
+            if waited >= 30 {
+                window.close();
+            }
+        },
+    );
+    thread.join().expect("the portal's script");
+    assert_eq!(*outcome.shared.result.borrow(), Some(Ok(None)));
+    let downs = outcome
+        .shared
+        .events
+        .borrow()
+        .iter()
+        .filter(|event| matches!(event, Event::PointerDown { .. }))
+        .count();
+    // The press of the dialog's time was not for the handler; the one
+    // after it was.
+    assert_eq!(downs, 1, "{:#?}", outcome.shared.events.borrow());
+    assert_eq!(outcome.end, Ok(RunEnd::LastWindowClosed));
 }
