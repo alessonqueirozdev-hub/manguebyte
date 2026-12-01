@@ -36,7 +36,8 @@ use x11rb::connection::Connection as _;
 use x11rb::protocol::Event as XEvent;
 use x11rb::protocol::xproto::{
     AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask,
-    ImageFormat, InputFocus, KeyPressEvent, MapState, PropMode, Rectangle, WindowClass,
+    GrabMode, GrabStatus, ImageFormat, InputFocus, KeyPressEvent, MapState, PropMode, Rectangle,
+    WindowClass,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
@@ -1675,7 +1676,7 @@ fn a_held_key_repeats() {
     let _serial = serial();
     let host = Host::new(PARENT);
     let editor = focused(&host);
-    // The server repeats keys: 100 ms before the first, then every 40 ms.
+    // The server repeats keys, at its own delay and rate.
     let control = x11rb::protocol::xproto::ChangeKeyboardControlAux::new()
         .auto_repeat_mode(x11rb::protocol::xproto::AutoRepeatMode::ON);
     host.conn
@@ -1685,7 +1686,7 @@ fn a_held_key_repeats() {
         .expect("auto repeat");
     let a = host.keycode(XK_A);
     host.key(a, true);
-    // Long enough for the server's own delay, 660 ms unless set.
+    // Long enough for the delay, 660 ms unless set.
     editor.until("repeats", |events| {
         events
             .iter()
@@ -1713,6 +1714,114 @@ fn a_held_key_repeats() {
     assert_eq!(keys[0], (true, false));
     assert_eq!(keys[1..=repeats], vec![(true, true); repeats]);
     assert_eq!(keys[repeats + 1], (false, false));
+}
+
+#[test]
+#[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
+fn a_key_held_when_its_release_goes_elsewhere_is_released() {
+    let _serial = serial();
+    let host = Host::new(PARENT);
+    let editor = focused(&host);
+    let a = host.keycode(XK_A);
+    let none = Modifiers::NONE;
+    let down = key(Key::Character('a'), none, true);
+    let up = key(Key::Character('a'), none, false);
+    let heard = |e: &Event| is_key(e) || matches!(e, Event::Focus(_));
+    let press = || {
+        host.key(a, true);
+        assert_eq!(editor.expect("a press", 2, heard), [down, Event::Text('a')]);
+    };
+
+    let grab = |window: u32| {
+        let grabbed = host
+            .conn
+            .grab_keyboard(
+                false,
+                window,
+                x11rb::CURRENT_TIME,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+            )
+            .expect("request")
+            .reply()
+            .expect("an answer");
+        assert_eq!(grabbed.status, GrabStatus::SUCCESS);
+    };
+    let ungrab = || {
+        host.conn
+            .ungrab_keyboard(x11rb::CURRENT_TIME)
+            .expect("request")
+            .check()
+            .expect("the grab ends");
+    };
+
+    // Another client grabs the keyboard, and gets the release.
+    press();
+    grab(host.root);
+    assert_eq!(
+        editor.expect("the grab", 2, heard),
+        [up, Event::Focus(false)]
+    );
+    assert!(!editor.window.has_focus());
+    host.key(a, false);
+    ungrab();
+    assert_eq!(
+        editor.expect("the keyboard back", 1, heard),
+        [Event::Focus(true)]
+    );
+    assert!(editor.window.has_focus());
+    // The next press is a first press.
+    press();
+
+    // The keyboard goes to another window.
+    host.focus_parent();
+    assert_eq!(
+        editor.expect("the loss", 2, heard),
+        [up, Event::Focus(false)]
+    );
+    host.key(a, false);
+
+    // Keys come to a window under the pointer when its parent has the
+    // keyboard; their releases go where the pointer goes.
+    host.pointer(10, 10);
+    editor.run(QUIET);
+    editor.take();
+    // A grab on a window elsewhere takes them, with no focus to report
+    // lost. (Of a grab on an ancestor of the window with the keyboard the
+    // server tells this window nothing.)
+    let elsewhere = host.conn.generate_id().expect("an id");
+    host.conn
+        .create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            elsewhere,
+            host.root,
+            600,
+            600,
+            10,
+            10,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            x11rb::COPY_FROM_PARENT,
+            &CreateWindowAux::new().override_redirect(1),
+        )
+        .expect("request")
+        .check()
+        .expect("a window elsewhere");
+    host.conn.map_window(elsewhere).expect("request");
+    host.sync();
+    press();
+    grab(elsewhere);
+    assert_eq!(editor.expect("the grab under the pointer", 1, heard), [up]);
+    host.key(a, false);
+    ungrab();
+    editor.run(QUIET);
+    assert!(!editor.take().iter().any(heard));
+    press();
+    host.pointer(300, 10);
+    assert_eq!(editor.expect("the pointer gone", 1, heard), [up]);
+    host.key(a, false);
+    editor.run(QUIET);
+    assert!(!editor.take().iter().any(heard));
 }
 
 #[test]
@@ -1864,6 +1973,8 @@ fn the_keyboard_comes_with_a_click_and_goes() {
 fn the_scale_is_xft_dpi_unless_the_host_gives_one() {
     let _serial = serial();
     let host = Host::new(PARENT);
+    // However the test ends, the next one finds no resources.
+    let _resources = ClearResources(&host);
     host.set_resources(Some("Xft.dpi:\t144\n"));
     let editor = Editor::open(&host, SMALL);
     assert_eq!(editor.window.scale(), 1.5);
@@ -1898,7 +2009,25 @@ fn the_scale_is_xft_dpi_unless_the_host_gives_one() {
     assert_eq!(editor.take(), []);
     editor.window.set_host_scale(None).expect("open");
     assert_eq!(editor.window.scale(), 2.0);
-    host.set_resources(None);
+}
+
+/// Takes the resources off the root when dropped.
+struct ClearResources<'a>(&'a Host);
+
+impl Drop for ClearResources<'_> {
+    fn drop(&mut self) {
+        // No panic here: the test may be unwinding already.
+        let root = self.0.conn.setup().roots[0].root;
+        let _ = self
+            .0
+            .conn
+            .delete_property(root, AtomEnum::RESOURCE_MANAGER.into());
+        // Waited for: a server may drop what a client sent just before it
+        // left.
+        if let Ok(cookie) = self.0.conn.get_input_focus() {
+            let _ = cookie.reply();
+        }
+    }
 }
 
 #[test]

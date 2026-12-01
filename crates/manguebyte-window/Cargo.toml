@@ -51,7 +51,7 @@ windows-sys = { version = "=0.61.2", features = [
 # `MSG_NOSIGNAL` (see `x11::connect`).
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", default-features = false, features = ["net", "std"] }
-x11rb = { version = "0.14.0", default-features = false, features = ["xkb"] }
+x11rb = { version = "=0.14.0", default-features = false, features = ["xkb"] }
 
 [features]
 # Real top-level windows, pixel read-back, input injection and message
@@ -70,7 +70,7 @@ manguebyte-window = { path = ".", features = ["testing"] }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc = "0.2"
 rustix = { version = "1", default-features = false, features = ["event", "std"] }
-x11rb = { version = "0.14.0", default-features = false, features = ["xtest"] }
+x11rb = { version = "=0.14.0", default-features = false, features = ["xtest"] }
 
 [lints]
 workspace = true

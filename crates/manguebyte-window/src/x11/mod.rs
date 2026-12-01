@@ -45,6 +45,14 @@
 //!   Caps Lock, AltGr, Num Lock, and the repeats of a held key (XKB's
 //!   detectable auto-repeat). Dead keys, input methods and the older
 //!   keysyms of non-Latin alphabets give no text yet.
+//! - A key held when its release may go elsewhere is reported released, with
+//!   no modifiers: when the keyboard goes to another window or to a client
+//!   that grabs it, and when the pointer leaves a window that had the keys
+//!   only for being under it. A grab also takes the focus the window
+//!   reports until it ends. This goes by the server's focus and pointer
+//!   notices, and some grabs bring the window none: one on the window
+//!   itself, and, for keys that came for the pointer's sake, one on the
+//!   window with the keyboard or an ancestor of it.
 //! - A key or wheel notch the handler does not use (neither the key nor the
 //!   character it types) is sent on towards the parent window with
 //!   `SendEvent`; one that comes back is dropped.
@@ -141,8 +149,9 @@ pub(crate) struct X11Platform {
     /// Rows on their way to the server.
     rows: RefCell<Vec<u8>>,
     keyboard: RefCell<Keyboard>,
-    /// The keys down, a bit to a keycode.
-    held: Cell<[u64; 4]>,
+    /// The keys down, in the order they went down: each keycode with the
+    /// key it was last reported as.
+    held: RefCell<Vec<(u8, crate::Key)>>,
     context: EditorContext,
     /// The shared state, for the host's callbacks.
     me: RefCell<Weak<Inner>>,
@@ -414,7 +423,7 @@ pub(crate) fn open(
         max_request,
         rows: RefCell::new(Vec::new()),
         keyboard: RefCell::new(keyboard),
-        held: Cell::new([0; 4]),
+        held: RefCell::new(Vec::new()),
         context: context.clone(),
         me: RefCell::new(Weak::new()),
         reading: RefCell::new(None),
@@ -663,9 +672,10 @@ impl X11Platform {
                 if leave.detail == NotifyDetail::INFERIOR {
                     return;
                 }
-                // A key's release may go elsewhere once the pointer has.
+                // Without the keyboard, keys came here for the pointer's
+                // sake: their releases go where it goes.
                 if !inner.has_keyboard() {
-                    self.held.set([0; 4]);
+                    self.release_held(inner);
                 }
                 if leave.mode == NotifyMode::UNGRAB && inner.holds_pointer() {
                     inner.input(RawInput::CaptureLost);
@@ -691,27 +701,27 @@ impl X11Platform {
                 if self.came_back(&press) {
                     return;
                 }
-                // A key a host forwards by hand may have no release: it
-                // is not held.
-                let repeat = press.response_type & SENT == 0 && self.hold(press.detail, true);
-                self.key(inner, press, true, repeat);
+                self.key(inner, press, true);
             }
             XEvent::KeyRelease(release) if release.event == window => {
                 if self.came_back(&release) {
                     return;
                 }
-                self.hold(release.detail, false);
-                self.key(inner, release, false, false);
+                self.key(inner, release, false);
             }
+            // The keyboard comes back with the end of a grab, not with its
+            // start on this window, whose keys the grabbing client gets.
             XEvent::FocusIn(focus) if focus.event == window => {
-                if keyboard_moved(focus.mode, focus.detail) {
+                if focus.mode != NotifyMode::GRAB && of_this_window(focus.detail) {
                     inner.input(RawInput::Focus(true));
                 }
             }
             XEvent::FocusOut(focus) if focus.event == window => {
-                if keyboard_moved(focus.mode, focus.detail) {
-                    // The releases may go elsewhere.
-                    self.held.set([0; 4]);
+                // Whatever the notice says of the focus, releases may go
+                // elsewhere from now: to another window, or to a client
+                // that grabs the keyboard.
+                self.release_held(inner);
+                if focus.mode != NotifyMode::UNGRAB && of_this_window(focus.detail) {
                     self.check_grab(inner);
                     inner.input(RawInput::Focus(false));
                 }
@@ -826,25 +836,51 @@ impl X11Platform {
         );
     }
 
-    /// Notes the key `code` as down or up; returns whether it was down.
-    fn hold(&self, code: u8, down: bool) -> bool {
-        let mut held = self.held.get();
-        let (word, bit) = (usize::from(code / 64), 1u64 << (code % 64));
-        let was = held[word] & bit != 0;
-        if down {
-            held[word] |= bit;
-        } else {
-            held[word] &= !bit;
+    /// Notes the key `code` as down, reported as `key`; returns whether it
+    /// was down already.
+    fn hold(&self, code: u8, key: crate::Key) -> bool {
+        let mut held = self.held.borrow_mut();
+        match held.iter_mut().find(|(down, _)| *down == code) {
+            Some(kept) => {
+                kept.1 = key;
+                true
+            }
+            None => {
+                held.push((code, key));
+                false
+            }
         }
-        self.held.set(held);
-        was
     }
 
-    fn key(&self, inner: &Inner, event: KeyPressEvent, pressed: bool, repeat: bool) {
+    /// Reports every held key released, for releases that may not come.
+    fn release_held(&self, inner: &Inner) {
+        // Taken first: the handler is called with nothing borrowed.
+        let held = std::mem::take(&mut *self.held.borrow_mut());
+        for (_, key) in held {
+            let key = crate::KeyEvent {
+                key,
+                modifiers: crate::Modifiers::NONE,
+                pressed: false,
+            };
+            inner.input(RawInput::Key { key, repeat: false });
+        }
+    }
+
+    fn key(&self, inner: &Inner, event: KeyPressEvent, pressed: bool) {
         let meaning = self
             .keyboard
             .borrow()
             .meaning(event.detail, u16::from(event.state), pressed);
+        // A key a host forwards by hand may have no release: it is not
+        // held.
+        let repeat = if pressed {
+            event.response_type & SENT == 0 && self.hold(event.detail, meaning.key)
+        } else {
+            self.held
+                .borrow_mut()
+                .retain(|(down, _)| *down != event.detail);
+            false
+        };
         let origin = self.passable(event, 1 + u8::from(meaning.text.is_some()));
         let key = crate::KeyEvent {
             key: meaning.key,
@@ -1117,12 +1153,10 @@ fn button(detail: u8) -> Option<Button> {
     }
 }
 
-/// Whether a focus notice says the keyboard came or went: not one of a
-/// passing grab, nor one about the window under the pointer.
-fn keyboard_moved(mode: NotifyMode, detail: NotifyDetail) -> bool {
-    mode != NotifyMode::GRAB
-        && mode != NotifyMode::UNGRAB
-        && detail != NotifyDetail::POINTER
+/// Whether a focus notice is about the window's own keyboard focus, not
+/// about the window under the pointer.
+fn of_this_window(detail: NotifyDetail) -> bool {
+    detail != NotifyDetail::POINTER
         && detail != NotifyDetail::POINTER_ROOT
         && detail != NotifyDetail::NONE
 }
