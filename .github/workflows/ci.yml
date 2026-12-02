@@ -540,7 +540,7 @@ jobs:
       # crate.
       - name: Install Xvfb and ALSA headers
         timeout-minutes: 10
-        run: sudo apt-get update && sudo apt-get install -y xvfb xauth libasound2-dev dbus
+        run: sudo apt-get update && sudo apt-get install -y xvfb xauth libasound2-dev
       - run: cargo test -p manguebyte-window --test x11 --test x11_app --no-run
       # The file dialogs' tests start a private dbus-daemon (ADR 0030): it
       # must be there, or they would only say they were skipped.
