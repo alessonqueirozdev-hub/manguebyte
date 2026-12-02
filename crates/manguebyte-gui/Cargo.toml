@@ -57,9 +57,11 @@ manguebyte-core.workspace = true
 manguebyte-dsp.workspace = true
 manguebyte-vst3.workspace = true
 
-# The X11 tests make the window an editor goes in, on a virtual X server.
+# The X11 tests make the window an editor goes in, read an application window
+# back and play the person and the window manager over a connection of their
+# own.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-x11rb = { version = "=0.14.0", default-features = false }
+x11rb = { version = "=0.14.0", default-features = false, features = ["xtest"] }
 
 [lints]
 workspace = true

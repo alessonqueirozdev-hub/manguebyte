@@ -9,8 +9,8 @@ use std::rc::Rc;
 use manguebyte_gfx::{Point, Size};
 use manguebyte_window::{
     App, AppWindowOptions, DialogKind, DragData, Event, FileDialog, Handled, HeadlessApp,
-    PhysicalPoint, PhysicalSize, RawInput, RunEnd, TimerId, Window, WindowCx, WindowError,
-    WindowOptions,
+    MAX_ICON_SIDE, PhysicalPoint, PhysicalSize, Pixmap, RawInput, RunEnd, TimerId, Window,
+    WindowCx, WindowError, WindowOptions,
 };
 
 type Log = Rc<RefCell<Vec<Event>>>;
@@ -288,18 +288,58 @@ fn options_no_window_can_have_are_refused() {
 }
 
 #[test]
-fn the_system_application_is_win32_only() {
-    let app = App::new();
-    assert_eq!(app.is_ok(), cfg!(windows), "{app:?}");
-    match app {
+fn there_is_a_system_application_on_windows_and_where_an_x_server_answers() {
+    let backend = cfg!(any(windows, target_os = "linux"));
+    match App::new() {
         Ok(app) => {
+            assert!(backend, "{app:?}");
             assert!(!app.is_headless());
+            // With no window open there is nothing to wait for.
             assert_eq!(app.run(), Ok(RunEnd::LastWindowClosed));
         }
+        // A Linux machine with no X server, as most CI runners are.
+        Err(WindowError::Platform { call, .. }) if cfg!(target_os = "linux") => {
+            assert_eq!(call, "connecting to the X server");
+        }
         Err(error) => {
+            assert!(!backend, "{error}");
             assert!(matches!(error, WindowError::Unsupported(_)), "{error}");
         }
     }
+}
+
+#[test]
+fn an_icon_is_an_application_windows_and_of_a_size_it_can_be() {
+    let (app, _test) = App::headless();
+    let window = app
+        .open_window(options("Icon", 100.0, 80.0), |_: &WindowCx<'_>, _| {
+            Handled::Yes
+        })
+        .expect("a window");
+    let icon = |width, height| Pixmap::new(width, height).expect("a pixmap");
+    assert_eq!(window.set_icon(&[icon(16, 16), icon(32, 32)]), Ok(()));
+    assert_eq!(window.set_icon(&[]), Ok(()));
+    assert_eq!(
+        window.set_icon(&[icon(MAX_ICON_SIDE, MAX_ICON_SIDE)]),
+        Ok(())
+    );
+    let too_large = Err(WindowError::InvalidOptions("the icon is too large"));
+    assert_eq!(window.set_icon(&[icon(MAX_ICON_SIDE + 1, 1)]), too_large);
+    assert_eq!(window.set_icon(&[icon(1, MAX_ICON_SIDE + 1)]), too_large);
+    // Sizes that fit one by one but not together.
+    assert_eq!(
+        window.set_icon(&[icon(MAX_ICON_SIDE, MAX_ICON_SIDE), icon(1, 1)]),
+        too_large
+    );
+    window.close();
+    assert_eq!(window.set_icon(&[]), Err(WindowError::Closed));
+
+    let (child, _headless) = Window::headless(
+        WindowOptions::new(PhysicalSize::new(10, 10)),
+        |_: &WindowCx<'_>, _| Handled::Yes,
+    )
+    .expect("a window");
+    assert_eq!(child.set_icon(&[]), Err(WindowError::NotAppWindow));
 }
 
 /// A handler that takes drags of files carrying a `.wav` over its left half

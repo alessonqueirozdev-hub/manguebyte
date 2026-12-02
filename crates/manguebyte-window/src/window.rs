@@ -140,8 +140,10 @@ macro_rules! window_methods {
         /// Starts or restarts the timer `id`, firing about every
         /// `period_ms` milliseconds as [`Event::Timer`] until it is killed
         /// or the window goes. Win32 fires no faster than every 10 ms. An
-        /// X11 window's timers are its host's, which may fire more slowly
-        /// than asked and, where it offers none, refuses them.
+        /// X11 child window's timers are its host's, which may fire more
+        /// slowly than asked and, where it offers none, refuses them; an
+        /// X11 application window's tick while [`App::run`](crate::App::run)
+        /// runs.
         ///
         /// # Errors
         ///
@@ -309,6 +311,28 @@ macro_rules! window_methods {
             self.inner().set_title(title)
         }
 
+        /// Gives an X11 application window its icon, as one picture in as
+        /// many sizes as the program has, premultiplied like any pixmap:
+        /// the window manager, its panel and its switcher pick among them.
+        /// An empty list takes the icon away. A window has none until
+        /// this is called.
+        ///
+        /// A Win32 window shows the program's icon resource 1 and cannot
+        /// be given another yet. A headless window has nowhere to show one
+        /// and only checks what it is given.
+        ///
+        /// # Errors
+        ///
+        /// [`WindowError::NotAppWindow`] for a child window,
+        /// [`WindowError::Closed`], [`WindowError::InvalidOptions`] for a
+        /// side above [`MAX_ICON_SIDE`](crate::MAX_ICON_SIDE) or more
+        /// pixels in all than one icon of that side has,
+        /// [`WindowError::Unavailable`] on Win32, or
+        /// [`WindowError::Platform`].
+        pub fn set_icon(&self, sizes: &[Pixmap]) -> Result<(), WindowError> {
+            self.inner().set_icon(sizes)
+        }
+
         /// The smallest and the largest size an application window may
         /// have, in device pixels at its scale now, or `None` for a child
         /// window. [`resize`](Self::resize) keeps within them, and so does
@@ -337,7 +361,8 @@ macro_rules! window_methods {
         /// [`AppWindowOptions::with_file_drops`](crate::AppWindowOptions::with_file_drops))
         /// and the system took it as a drop target. On Win32 that needs OLE
         /// initialised on the thread, which an [`App`](crate::App) does for
-        /// its own and a child window never does for a host's.
+        /// its own and a child window never does for a host's. On X11 only
+        /// application windows take drops yet.
         pub fn accepts_drops(&self) -> bool {
             self.inner().drops.get()
         }
@@ -399,6 +424,10 @@ macro_rules! window_methods {
         }
     };
 }
+
+/// The longest side of an icon ([`Window::set_icon`]), in pixels. The sizes
+/// of one icon have at most this squared pixels in all.
+pub const MAX_ICON_SIDE: u32 = 1024;
 
 /// How to make a window.
 ///
@@ -468,6 +497,7 @@ impl WindowOptions {
     /// OLE initialised on the thread. A child window never initialises it
     /// itself, because the thread is the host's: where the host has not,
     /// the window takes no drops, and [`Window::accepts_drops`] says so.
+    /// An X11 child window takes no drops yet.
     pub fn with_file_drops(mut self) -> Self {
         self.accepts_drops = true;
         self
@@ -505,7 +535,8 @@ pub enum WindowError {
     /// [`Window::open`], which has no loop to give it.
     NoHostLoop,
     /// The window's backend cannot do this yet: the X11 backend has no
-    /// clipboard and no file dialogs.
+    /// file dialogs, its child windows have no clipboard, and a Win32
+    /// window takes no icon but the program's.
     Unavailable(&'static str),
     /// The system refused.
     Platform {
@@ -604,7 +635,7 @@ impl Platform {
             #[cfg(windows)]
             Platform::Win32(p) => p.set_size(size),
             #[cfg(target_os = "linux")]
-            Platform::X11(p) => p.set_size(size),
+            Platform::X11(p) => p.set_size(inner, size),
         }
     }
 
@@ -729,7 +760,7 @@ impl Platform {
             #[cfg(windows)]
             Platform::Win32(p) => p.read_clipboard(),
             #[cfg(target_os = "linux")]
-            Platform::X11(_) => Ok(None),
+            Platform::X11(p) => Ok(p.read_clipboard()),
         }
     }
 
@@ -742,10 +773,7 @@ impl Platform {
             #[cfg(windows)]
             Platform::Win32(p) => p.write_clipboard(text),
             #[cfg(target_os = "linux")]
-            Platform::X11(_) => {
-                let _ = text;
-                Err(WindowError::Unavailable("the clipboard"))
-            }
+            Platform::X11(p) => p.write_clipboard(text),
         }
     }
 
@@ -771,9 +799,21 @@ impl Platform {
             }
             #[cfg(windows)]
             Platform::Win32(p) => p.set_title(title),
-            // Only an application window has a title, and X11 has none yet.
             #[cfg(target_os = "linux")]
-            Platform::X11(_) => Err(WindowError::NotAppWindow),
+            Platform::X11(p) => p.set_title(title),
+        }
+    }
+
+    fn set_icon(&self, sizes: &[Pixmap]) -> Result<(), WindowError> {
+        match self {
+            Platform::Headless(_) => {
+                let _ = sizes;
+                Ok(())
+            }
+            #[cfg(windows)]
+            Platform::Win32(_) => Err(WindowError::Unavailable("setting a window's icon")),
+            #[cfg(target_os = "linux")]
+            Platform::X11(p) => p.set_icon(sizes),
         }
     }
 
@@ -846,7 +886,9 @@ pub(crate) struct Inner {
     pub(crate) quiet: Cell<bool>,
     /// The application of an application window, kept for as long as the
     /// window is, so that the application's thread state outlives it.
-    _app: Option<Rc<AppInner>>,
+    // Only X11 asks it anything; elsewhere holding it is its whole work.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    app: Option<Rc<AppInner>>,
 }
 
 /// Checks the options a window is made with.
@@ -903,8 +945,15 @@ impl Inner {
             drag: RefCell::new(None),
             dialog_open: Cell::new(false),
             quiet: Cell::new(false),
-            _app: app,
+            app,
         }
+    }
+
+    /// Whether the application of the window was asked to quit and its loop
+    /// has not yet ended for it.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn quitting(&self) -> bool {
+        self.app.as_ref().is_some_and(|app| app.quitting())
     }
 
     fn set_title(&self, title: &str) -> Result<(), WindowError> {
@@ -914,6 +963,24 @@ impl Inner {
         self.platform.set_title(shown)?;
         *frame.title.borrow_mut() = shown.to_owned();
         Ok(())
+    }
+
+    fn set_icon(&self, sizes: &[Pixmap]) -> Result<(), WindowError> {
+        if self.frame.is_none() {
+            return Err(WindowError::NotAppWindow);
+        }
+        self.check_open()?;
+        let mut pixels = 0u64;
+        for size in sizes {
+            pixels = pixels.saturating_add(u64::from(size.width()) * u64::from(size.height()));
+            if size.width() > MAX_ICON_SIDE
+                || size.height() > MAX_ICON_SIDE
+                || pixels > u64::from(MAX_ICON_SIDE).pow(2)
+            {
+                return Err(WindowError::InvalidOptions("the icon is too large"));
+            }
+        }
+        self.platform.set_icon(sizes)
     }
 
     fn close(&self) {
@@ -1300,6 +1367,12 @@ impl Inner {
     }
 
     fn scale_changed(&self) {
+        // An X11 window manager is told the limits in device pixels, which
+        // follow the scale.
+        #[cfg(target_os = "linux")]
+        if let Platform::X11(platform) = &self.platform {
+            platform.write_size_hints(self, self.size.get());
+        }
         self.damage(self.size.get().bounds());
         self.dispatch(Event::ScaleChanged(self.scale()));
     }
@@ -1625,8 +1698,8 @@ impl Window {
     /// ([`EditorContext::every`]). Dropping the window, or the context's
     /// [`HostLink`](manguebyte_plugin::editor::HostLink), cancels what it
     /// registered; a window whose link is gone hears nothing more. The
-    /// parent may be another client's of the server, as a host's is. The
-    /// window has no clipboard, file dialogs or drops yet.
+    /// parent may be another client's of the server, as a host's is. A
+    /// child window has no clipboard, file dialogs or drops yet.
     ///
     /// Elsewhere it is [`open`](Self::open): a Win32 window runs on the
     /// host's message loop and takes nothing from `context`.

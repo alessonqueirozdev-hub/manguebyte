@@ -1,8 +1,9 @@
-//! A window's own connection to the X server: x11rb's `RustConnection`, on
-//! a stream that never raises `SIGPIPE`.
+//! A connection to the X server, as each window and each application has
+//! to itself: x11rb's `RustConnection`, on a stream that never raises
+//! `SIGPIPE`.
 
 use std::io::{self, IoSlice};
-use std::os::fd::{AsFd, AsRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 
 use rustix::io::Errno;
 use rustix::net::{SendAncillaryBuffer, SendFlags};
@@ -13,7 +14,7 @@ use x11rb::utils::RawFdContainer;
 
 use crate::window::WindowError;
 
-/// The connection every window has to itself.
+/// The connection a window or an application has to itself.
 pub(super) type Connection = RustConnection<QuietStream>;
 
 /// x11rb's stream, with writes that ask the system not to signal.
@@ -29,6 +30,12 @@ pub(super) struct QuietStream(DefaultStream);
 impl AsRawFd for QuietStream {
     fn as_raw_fd(&self) -> RawFd {
         self.0.as_raw_fd()
+    }
+}
+
+impl AsFd for QuietStream {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
     }
 }
 
@@ -71,8 +78,9 @@ impl Stream for QuietStream {
 
 /// Connects to the server `DISPLAY` names, with the authority the person's
 /// `XAUTHORITY` file holds for it: what `RustConnection::connect` does,
-/// but on a [`QuietStream`]. Nothing is changed in the environment.
-pub(super) fn connect() -> Result<Connection, WindowError> {
+/// but on a [`QuietStream`]. Returns it with the number of the screen
+/// `DISPLAY` names. Nothing is changed in the environment.
+pub(super) fn connect() -> Result<(Connection, usize), WindowError> {
     let failed = WindowError::Platform {
         call: "connecting to the X server",
         code: 0,
@@ -94,6 +102,7 @@ pub(super) fn connect() -> Result<Connection, WindowError> {
             name,
             data,
         )
+        .map(|connection| (connection, screen))
         .map_err(|_| failed);
     }
     Err(failed)

@@ -28,11 +28,15 @@
 //!   process.
 //! - **X11** (on Linux): a child window inside an X11 parent, for plugin
 //!   editors, made with [`Window::open_with_context`] and driven by the
-//!   host's loop: no thread of its own. It presents with `PutImage`, speaks
-//!   to the server in pure Rust (neither libX11 nor libxcb), and takes its
-//!   scale from `Xft.dpi`. It has no application windows, clipboard, file
-//!   dialogs or drops yet, and the plugin formats and the interface glue do
-//!   not open editors with it yet (ADR 0028).
+//!   host's loop; or an application's own top-level window, driven by
+//!   [`App::run`], with the clipboard and drops through XDND. Neither has
+//!   a thread of its own. It presents with `PutImage`, speaks to the server
+//!   in pure Rust (neither libX11 nor libxcb), and takes its scale from
+//!   `Xft.dpi`. It has no file dialogs yet and its child windows have no
+//!   clipboard or drops. The interface glue opens editors in its child
+//!   windows, so the CLAP and VST 3 wrappers do in a host that gives the
+//!   editor a loop; this is tested under `Xvfb` with the framework's own
+//!   host, not in a DAW (ADR 0028).
 //! - **Headless** ([`Window::headless`], [`App::headless`], on every
 //!   system): no system window at all. A test drives it through
 //!   [`Headless`], which injects [`RawInput`], exposes, resizes, fires
@@ -44,9 +48,9 @@
 //! merging ([`Damage`]), the back buffer and its pixel conversion, the
 //! conversion from device to logical pixels, pointer capture and click
 //! counting, timers, the text caret, and the queue that keeps the handler
-//! from being re-entered. A [`Clipboard`] is the system's on Win32 and one
-//! of the window's own when headless; on X11 it reads nothing and refuses
-//! to write.
+//! from being re-entered. A [`Clipboard`] is the system's on Win32 and for
+//! X11 application windows, and one of the window's own when headless; an
+//! X11 child window's reads nothing and refuses to write.
 //!
 //! # Units
 //!
@@ -106,7 +110,8 @@
 //! Nothing here keeps mutable statics, starts threads, installs hooks or
 //! changes a process-wide setting, and no name it gives the system is the
 //! same in two binaries (ADR 0007); the X11 backend gives the server no
-//! name at all. This crate never reaches a crate that processes audio.
+//! name of its own. This crate never reaches a crate that processes
+//! audio.
 
 #![deny(unsafe_code)]
 
@@ -142,7 +147,7 @@ pub use event::{
 pub use headless::Headless;
 pub use manguebyte_gfx::{IRect, Pixmap};
 pub use manguebyte_plugin::editor::{ParentWindow, WindowApi};
-pub use window::{Window, WindowCx, WindowError, WindowOptions};
+pub use window::{MAX_ICON_SIDE, Window, WindowCx, WindowError, WindowOptions};
 
 /// Whether the person lets interfaces animate: false when they asked the
 /// system for less motion. On Windows this is the "Animation effects"

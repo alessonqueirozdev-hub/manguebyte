@@ -16,6 +16,10 @@ pub const MAX_DRAGGED_FILES: usize = 4096;
 /// files come from the drag's `CF_HDROP` format, at most
 /// [`MAX_DRAGGED_FILES`] of them, and the text from `CF_UNICODETEXT`, at
 /// most [`MAX_CLIPBOARD_UNITS`](crate::MAX_CLIPBOARD_UNITS) UTF-16 units.
+/// For an X11 application window the files are the `file` URIs of this
+/// machine in a `text/uri-list` of at most 4 MiB, and the text the first of
+/// `UTF8_STRING`, the `text/plain` types, `STRING` and `TEXT` offered, with
+/// the same limits.
 ///
 /// ```
 /// use std::path::PathBuf;

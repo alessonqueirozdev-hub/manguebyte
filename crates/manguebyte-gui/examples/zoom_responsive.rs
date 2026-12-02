@@ -12,7 +12,7 @@
 //! to a miniature of each manual at its real size, which goes on showing the
 //! notes held: both layouts read the same `KeyboardState`. Nothing is built
 //! again as the layouts change, so the position of the knob stays too.
-//! Windows only for now: elsewhere it says so and stops.
+//! Windows and Linux (X11) for now: elsewhere it says so and stops.
 
 use manguebyte_gfx::{Color, Rect, RoundedRect, Scene, Size};
 use manguebyte_gui::Editor;

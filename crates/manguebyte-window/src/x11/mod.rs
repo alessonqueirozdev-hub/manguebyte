@@ -1,14 +1,19 @@
 //! The X11 backend (Linux): a plugin editor's window inside a host's X
-//! window, driven by the host's loop (ADR 0028, part 1).
+//! window, driven by the host's loop (ADR 0028, part 1), and an
+//! application's own top-level windows, driven by [`App::run`]
+//! (part 4).
 //!
 //! It speaks the X11 protocol through x11rb's own connection, so neither
 //! libX11 nor libxcb is needed: the core protocol, and the XKB extension
 //! for the keyboard. Each window has to itself a connection to the server
-//! `DISPLAY` names, which closes with it.
+//! `DISPLAY` names, which closes with it; an application has one more, for
+//! the clipboard.
+//!
+//! [`App::run`]: crate::App::run
 //!
 //! # The host's loop
 //!
-//! The window has no thread and no loop of its own. It registers the
+//! A child window has no thread and no loop of its own. It registers the
 //! connection's descriptor with the host
 //! ([`EditorContext::watch_fd`]) and reads what the server sent each time
 //! the host says there is something; where the host watches no descriptor,
@@ -16,6 +21,15 @@
 //! timers are timers of the host's, so a host without them refuses
 //! [`set_timer`](crate::Window::set_timer). Where the host offers neither,
 //! no window opens ([`WindowError::NoHostLoop`]).
+//!
+//! # The application's loop
+//!
+//! [`App::run`](crate::App::run) waits, with `poll`, until the server says
+//! something on the connection of a window or of the clipboard, or a timer
+//! is due, and handles one of them: a window's events, the requests for the
+//! clipboard, or one timer's tick. A window's timers and the application's
+//! tick only while the loop runs, no sooner than asked and not made up when
+//! late. [`App::new`](crate::App::new) fails where no server answers.
 //!
 //! Requests that wait for the server's reply, and writes the server is slow
 //! to take, can leave events read from the socket but not yet handled, with
@@ -53,18 +67,56 @@
 //!   notices, and some grabs bring the window none: one on the window
 //!   itself, and, for keys that came for the pointer's sake, one on the
 //!   window with the keyboard or an ancestor of it.
-//! - A key or wheel notch the handler does not use (neither the key nor the
-//!   character it types) is sent on towards the parent window with
-//!   `SendEvent`; one that comes back is dropped.
-//! - There is no clipboard, file dialog or drag and drop yet.
+//! - A key or wheel notch a child window's handler does not use (neither
+//!   the key nor the character it types) is sent on towards the parent
+//!   window with `SendEvent`; one that comes back is dropped.
+//! - A child window has no clipboard or drag and drop yet, and neither kind
+//!   of window has file dialogs.
+//!
+//! # Application windows
+//!
+//! - A top-level window of the screen `DISPLAY` names, with its title in
+//!   `_NET_WM_NAME` (UTF-8) and `WM_NAME`, `WM_CLASS` from the program's
+//!   file name, its limits in `WM_NORMAL_HINTS` (a window the person may
+//!   not resize has its size as both), and `WM_DELETE_WINDOW` in
+//!   `WM_PROTOCOLS`. The window manager's request to close it is
+//!   [`Event::CloseRequested`](crate::Event::CloseRequested) and nothing
+//!   else. The window manager keeps the limits for the person;
+//!   [`resize`](crate::Window::resize) keeps within them itself. A window
+//!   shown without activation says so with a `_NET_WM_USER_TIME` of 0.
+//!   Its icon is what [`set_icon`](crate::Window::set_icon) writes to
+//!   `_NET_WM_ICON`; there is none until then.
+//! - A new `Xft.dpi` changes the scale, then the window keeps its logical
+//!   size, within its limits.
+//! - The clipboard is the `CLIPBOARD` selection, which the application owns
+//!   after writing: it hands the text to whoever asks, as `UTF8_STRING`,
+//!   the `text/plain` types, `TEXT` or `STRING` (Latin-1), a piece at a
+//!   time (`INCR`) when it is longer than 64 KiB, while the loop runs or
+//!   the clipboard is used. X11 keeps no copy: the text goes with the
+//!   application, as no clipboard manager is asked to keep it. A read asks
+//!   the owner for `UTF8_STRING`, else `STRING`, takes pieces too, reads at
+//!   most [`MAX_CLIPBOARD_UNITS`](crate::MAX_CLIPBOARD_UNITS) UTF-16
+//!   units, and gives up when the owner says nothing for 2 s, or after 10 s
+//!   in all. The thread waits meanwhile, so another [`App`](crate::App) on
+//!   the same thread cannot answer. Only text is offered and taken, and not
+//!   the primary selection.
+//! - A window made to take drops says it speaks XDND 5 and takes drags from
+//!   other programs: the files of a `text/uri-list` on this machine (at
+//!   most [`MAX_DRAGGED_FILES`](crate::MAX_DRAGGED_FILES), from at most
+//!   4 MiB of list) and the text. The window cannot be a source of drags.
 //!
 //! # What it does to the process, and what it does not
 //!
-//! No statics, threads, hooks or process-wide settings, and no name given to
-//! the server (it interns no atom). It reads `DISPLAY`, `XAUTHORITY` and
-//! `HOME` to connect. On the server it selects `PropertyNotify` on the root
+//! No statics, threads, hooks or process-wide settings, and no name of its
+//! own given to the server: a child window interns no atom, and an
+//! application only standard ones. It reads `DISPLAY`, `XAUTHORITY` and
+//! `HOME` to connect; an application window also reads the program's file
+//! name and, for a drop, the machine's name. On the server it selects
+//! `PropertyNotify` on the root
 //! window and turns on XKB's detectable auto-repeat, both for its own
-//! connection only. Writes never raise `SIGPIPE`. All of it is safe code.
+//! connection only; for a paste of large text or a drag it also selects
+//! events on the other program's window, for its own connection, and stops
+//! afterwards. Writes never raise `SIGPIPE`. All of it is safe code.
 //!
 //! The calls that wait for the server (opening, resizing, and reading the
 //! keyboard map or the resources again) wait without a time limit, as the
@@ -77,7 +129,7 @@ use std::os::fd::AsRawFd;
 use std::rc::{Rc, Weak};
 
 use manguebyte_gfx::IRect;
-use manguebyte_plugin::editor::{EditorContext, LoopHandle};
+use manguebyte_plugin::editor::{EditorContext, LoopHandle, LoopToken};
 use x11rb::connection::{Connection as _, RequestConnection as _};
 use x11rb::protocol::Event as XEvent;
 use x11rb::protocol::xkb::{
@@ -97,13 +149,22 @@ use crate::event::{Button, Handled, PhysicalPoint, PhysicalSize, RawInput, Timer
 use crate::pixels::BackBuffer;
 use crate::window::{Inner, Platform, WindowError, WindowOptions};
 
+pub(crate) mod app;
+mod clipboard;
 mod connect;
 mod image;
 mod keyboard;
 mod resources;
+mod selection;
+mod toplevel;
+mod wait;
+mod xdnd;
 
+use app::Timers;
 use connect::Connection;
 use keyboard::Keyboard;
+use toplevel::TopLevel;
+pub(crate) use toplevel::open_top_level;
 
 /// How often the connection is read when the host watches no descriptor, in
 /// milliseconds.
@@ -123,6 +184,19 @@ const BUTTONS_HELD: u16 = 0x100 | 0x200 | 0x400;
 /// `SendEvent` marks what it sends with the top bit of the event's type.
 const SENT: u8 = 0x80;
 
+/// The events every window asks for.
+fn window_events() -> EventMask {
+    EventMask::KEY_PRESS
+        | EventMask::KEY_RELEASE
+        | EventMask::BUTTON_PRESS
+        | EventMask::BUTTON_RELEASE
+        | EventMask::LEAVE_WINDOW
+        | EventMask::POINTER_MOTION
+        | EventMask::EXPOSURE
+        | EventMask::STRUCTURE_NOTIFY
+        | EventMask::FOCUS_CHANGE
+}
+
 /// A key or wheel notch the handler has not finished with, kept so that it
 /// can go on to the parent.
 struct Passable {
@@ -131,6 +205,62 @@ struct Passable {
     /// How many answers are still to come: the key's and its character's.
     waiting: u8,
     used: bool,
+}
+
+/// What reads a window's connection and runs its timers.
+enum Driver {
+    /// The host of a child window.
+    Host(EditorContext),
+    /// The loop of an application window's application, which waits on the
+    /// window's connection itself.
+    App(Weak<Timers>),
+}
+
+impl Driver {
+    fn every(&self, period_ms: u32, tick: impl FnMut() + 'static) -> Option<Registration> {
+        match self {
+            Driver::Host(context) => context.every(period_ms, tick).map(Registration::host),
+            Driver::App(timers) => {
+                let token = timers.upgrade()?.every(period_ms, Box::new(tick));
+                Some(Registration {
+                    _host: None,
+                    _app: Some(AppTimer {
+                        timers: timers.clone(),
+                        token,
+                    }),
+                })
+            }
+        }
+    }
+}
+
+/// A watch or a timer, cancelled when dropped.
+struct Registration {
+    _host: Option<LoopHandle>,
+    _app: Option<AppTimer>,
+}
+
+impl Registration {
+    fn host(handle: LoopHandle) -> Registration {
+        Registration {
+            _host: Some(handle),
+            _app: None,
+        }
+    }
+}
+
+/// A window's timer on its application's loop.
+struct AppTimer {
+    timers: Weak<Timers>,
+    token: LoopToken,
+}
+
+impl Drop for AppTimer {
+    fn drop(&mut self) {
+        if let Some(timers) = self.timers.upgrade() {
+            timers.cancel(self.token);
+        }
+    }
 }
 
 /// The X11 side of a window.
@@ -152,12 +282,14 @@ pub(crate) struct X11Platform {
     /// The keys down, in the order they went down: each keycode with the
     /// key it was last reported as.
     held: RefCell<Vec<(u8, crate::Key)>>,
-    context: EditorContext,
-    /// The shared state, for the host's callbacks.
+    driver: Driver,
+    /// What an application window has besides; `None` for a child window.
+    top: Option<TopLevel>,
+    /// The shared state, for the loop's callbacks.
     me: RefCell<Weak<Inner>>,
     /// The host's watch on the descriptor, or the timer that reads instead.
-    reading: RefCell<Option<LoopHandle>>,
-    timers: RefCell<Vec<(TimerId, LoopHandle)>>,
+    reading: RefCell<Option<Registration>>,
+    timers: RefCell<Vec<(TimerId, Registration)>>,
     /// Events read and not yet handled.
     backlog: RefCell<VecDeque<XEvent>>,
     /// How many turns of the host's loop are being handled, one inside
@@ -295,39 +427,43 @@ fn use_xkb(connection: &Connection) {
     );
 }
 
-/// Makes a window inside the X window `parent`, driven by the host's loop in
-/// `context`.
-pub(crate) fn open(
-    parent: NonZeroU32,
-    options: &WindowOptions,
-    context: &EditorContext,
-    handler: Box<dyn WindowHandler>,
-) -> Result<Rc<Inner>, WindowError> {
-    if !context.has_host_loop() {
-        return Err(WindowError::NoHostLoop);
-    }
-    let parent = parent.get();
-    let connection = connect::connect()?;
-    // Dropping the connection destroys whatever was made on it, so a failure
-    // below leaves nothing on the server.
-    let geometry = connection
-        .get_geometry(parent)
-        .ok()
-        .and_then(|cookie| cookie.reply().ok())
-        .ok_or(WindowError::InvalidParent("not a window"))?;
-    let attributes = connection
-        .get_window_attributes(parent)
-        .ok()
-        .and_then(|cookie| cookie.reply().ok())
-        .ok_or(WindowError::InvalidParent("not a window"))?;
-    if attributes.class == WindowClass::INPUT_ONLY {
-        return Err(WindowError::InvalidParent("an input-only window"));
-    }
+/// Where a window is made.
+struct Place {
+    /// The root of the screen it goes on.
+    root: u32,
+    parent: u32,
+    events: EventMask,
+    /// Where in its parent, or its corner.
+    at: Option<PhysicalPoint>,
+}
+
+/// A window just made on the server, and what making it learnt.
+struct Made {
+    window: u32,
+    graphics: u32,
+    /// The root of the first screen, where the resources are.
+    resources_root: u32,
+    reversed: bool,
+    max_request: usize,
+    size: PhysicalSize,
+    /// The scale the resources ask for.
+    scale: f64,
+    keyboard: Keyboard,
+}
+
+/// Makes a window of the size `size_at` gives for the system's scale, and
+/// what draws in it. Dropping the connection destroys whatever was made on
+/// it, so a failure leaves nothing on the server.
+fn make(
+    connection: &Connection,
+    place: Place,
+    size_at: impl FnOnce(f64) -> PhysicalSize,
+) -> Result<Made, WindowError> {
     let setup = connection.setup();
     let screen = setup
         .roots
         .iter()
-        .find(|screen| screen.root == geometry.root)
+        .find(|screen| screen.root == place.root)
         .ok_or(WindowError::InvalidParent("on no screen of this server"))?;
     let visual = visual(screen)
         .filter(|_| {
@@ -337,15 +473,24 @@ pub(crate) fn open(
                 .any(|format| format.depth == 24 && format.bits_per_pixel == 32)
         })
         .ok_or_else(|| refused("finding a 24-bit TrueColor visual"))?;
-    let resources_root = setup
-        .roots
-        .first()
-        .map_or(geometry.root, |screen| screen.root);
+    let resources_root = setup.roots.first().map_or(place.root, |screen| screen.root);
     let reversed = setup.image_byte_order == ImageOrder::MSB_FIRST;
     let root = screen.root;
     let (root_visual, default_colormap) = (screen.root_visual, screen.default_colormap);
 
     let id = || connection.generate_id().map_err(|_| refused("generate_id"));
+    // The resources are watched before they are read, so no change is lost.
+    connection
+        .change_window_attributes(
+            resources_root,
+            &x11rb::protocol::xproto::ChangeWindowAttributesAux::new()
+                .event_mask(EventMask::PROPERTY_CHANGE),
+        )
+        .ok()
+        .and_then(|cookie| cookie.check().ok())
+        .ok_or_else(|| refused("ChangeWindowAttributes"))?;
+    let scale = resource_scale(connection, resources_root);
+    let size = size_at(scale);
     let colormap = if visual == root_visual {
         default_colormap
     } else {
@@ -356,15 +501,6 @@ pub(crate) fn open(
         colormap
     };
     let window = id()?;
-    let events = EventMask::KEY_PRESS
-        | EventMask::KEY_RELEASE
-        | EventMask::BUTTON_PRESS
-        | EventMask::BUTTON_RELEASE
-        | EventMask::LEAVE_WINDOW
-        | EventMask::POINTER_MOTION
-        | EventMask::EXPOSURE
-        | EventMask::STRUCTURE_NOTIFY
-        | EventMask::FOCUS_CHANGE;
     // A border and a colormap of our own, so that a parent of another depth
     // is no mismatch; no background, so nothing is cleared before the back
     // buffer is copied.
@@ -373,17 +509,19 @@ pub(crate) fn open(
         .border_pixel(0)
         .bit_gravity(Gravity::NORTH_WEST)
         .colormap(colormap)
-        .event_mask(events);
+        .event_mask(place.events);
+    let at = place.at.unwrap_or(PhysicalPoint::new(0, 0));
+    let coordinate = |v: i32| v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
     connection
         .create_window(
             24,
             window,
-            parent,
-            0,
-            0,
+            place.parent,
+            coordinate(at.x),
+            coordinate(at.y),
             // Both are within a u16.
-            side(options.size.width) as u16,
-            side(options.size.height) as u16,
+            side(size.width) as u16,
+            side(size.height) as u16,
             0,
             WindowClass::INPUT_OUTPUT,
             visual,
@@ -398,47 +536,60 @@ pub(crate) fn open(
         .ok()
         .and_then(|cookie| cookie.check().ok())
         .ok_or_else(|| refused("CreateGC"))?;
-    // The resources are watched before they are read, so no change is lost.
-    connection
-        .change_window_attributes(
-            resources_root,
-            &x11rb::protocol::xproto::ChangeWindowAttributesAux::new()
-                .event_mask(EventMask::PROPERTY_CHANGE),
-        )
-        .ok()
-        .and_then(|cookie| cookie.check().ok())
-        .ok_or_else(|| refused("ChangeWindowAttributes"))?;
-    let scale = resource_scale(&connection, resources_root);
-    use_xkb(&connection);
-    let keyboard = keyboard_map(&connection)?;
-    let max_request = connection.maximum_request_bytes();
-
-    let platform = X11Platform {
-        connection,
-        window: Cell::new(window),
-        parent,
-        resources_root,
+    use_xkb(connection);
+    let keyboard = keyboard_map(connection)?;
+    Ok(Made {
+        window,
         graphics,
+        resources_root,
         reversed,
-        max_request,
-        rows: RefCell::new(Vec::new()),
-        keyboard: RefCell::new(keyboard),
-        held: RefCell::new(Vec::new()),
-        context: context.clone(),
-        me: RefCell::new(Weak::new()),
-        reading: RefCell::new(None),
-        timers: RefCell::new(Vec::new()),
-        backlog: RefCell::new(VecDeque::new()),
-        turns: Cell::new(0),
-        waking: Cell::new(false),
-        mapped: Cell::new(false),
-        paint_wanted: Cell::new(false),
-        exposed: Cell::new(Damage::new()),
-        offset: Cell::new((0, 0)),
-        next_passable: Cell::new(1),
-        passable: RefCell::new(VecDeque::new()),
-        passed: RefCell::new(VecDeque::new()),
-    };
+        max_request: connection.maximum_request_bytes(),
+        size: PhysicalSize::new(side(size.width), side(size.height)),
+        scale,
+        keyboard,
+    })
+}
+
+/// Makes a window inside the X window `parent`, driven by the host's loop in
+/// `context`.
+pub(crate) fn open(
+    parent: NonZeroU32,
+    options: &WindowOptions,
+    context: &EditorContext,
+    handler: Box<dyn WindowHandler>,
+) -> Result<Rc<Inner>, WindowError> {
+    if !context.has_host_loop() {
+        return Err(WindowError::NoHostLoop);
+    }
+    let parent = parent.get();
+    let (connection, _) = connect::connect()?;
+    let geometry = connection
+        .get_geometry(parent)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .ok_or(WindowError::InvalidParent("not a window"))?;
+    let attributes = connection
+        .get_window_attributes(parent)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .ok_or(WindowError::InvalidParent("not a window"))?;
+    if attributes.class == WindowClass::INPUT_ONLY {
+        return Err(WindowError::InvalidParent("an input-only window"));
+    }
+    let made = make(
+        &connection,
+        Place {
+            root: geometry.root,
+            parent,
+            events: window_events(),
+            at: None,
+        },
+        |_| options.size,
+    )?;
+    let scale = made.scale;
+
+    let driver = Driver::Host(context.clone());
+    let platform = X11Platform::new(connection, made, parent, driver, None);
     let inner = Rc::new(Inner::new(Platform::X11(platform), options, handler));
     let Platform::X11(platform) = &inner.platform else {
         unreachable!("made just above");
@@ -469,6 +620,42 @@ pub(crate) fn open(
 }
 
 impl X11Platform {
+    fn new(
+        connection: Connection,
+        made: Made,
+        parent: u32,
+        driver: Driver,
+        top: Option<TopLevel>,
+    ) -> X11Platform {
+        X11Platform {
+            connection,
+            window: Cell::new(made.window),
+            parent,
+            resources_root: made.resources_root,
+            graphics: made.graphics,
+            reversed: made.reversed,
+            max_request: made.max_request,
+            rows: RefCell::new(Vec::new()),
+            keyboard: RefCell::new(made.keyboard),
+            held: RefCell::new(Vec::new()),
+            driver,
+            top,
+            me: RefCell::new(Weak::new()),
+            reading: RefCell::new(None),
+            timers: RefCell::new(Vec::new()),
+            backlog: RefCell::new(VecDeque::new()),
+            turns: Cell::new(0),
+            waking: Cell::new(false),
+            mapped: Cell::new(false),
+            paint_wanted: Cell::new(false),
+            exposed: Cell::new(Damage::new()),
+            offset: Cell::new((0, 0)),
+            next_passable: Cell::new(1),
+            passable: RefCell::new(VecDeque::new()),
+            passed: RefCell::new(VecDeque::new()),
+        }
+    }
+
     /// The window's id, while it exists.
     fn id(&self) -> Option<u32> {
         let window = self.window.get();
@@ -480,8 +667,12 @@ impl X11Platform {
     }
 
     /// Has the host's loop read the connection: by watching its descriptor,
-    /// or else on a timer.
+    /// or else on a timer. An application's loop reads it without being
+    /// asked.
     fn start_reading(&self) -> Result<(), WindowError> {
+        let Driver::Host(context) = &self.driver else {
+            return Ok(());
+        };
         let me = self.me.borrow().clone();
         let ready = move || {
             if let Some(inner) = me.upgrade() {
@@ -491,16 +682,15 @@ impl X11Platform {
             }
         };
         let fd = self.connection.stream().as_raw_fd();
-        let reading = self
-            .context
+        let reading = context
             .watch_fd(fd, ready.clone())
-            .or_else(|| self.context.every(POLL_PERIOD_MS, ready));
+            .or_else(|| context.every(POLL_PERIOD_MS, ready));
         let reading = reading.ok_or(WindowError::NoHostLoop)?;
-        *self.reading.borrow_mut() = Some(reading);
+        *self.reading.borrow_mut() = Some(Registration::host(reading));
         Ok(())
     }
 
-    /// Cancels everything registered on the host's loop. The handles are
+    /// Cancels everything registered on the loop. The handles are
     /// dropped with nothing borrowed, as cancelling drops callbacks.
     fn stop_reading(&self) {
         let reading = self.reading.borrow_mut().take();
@@ -509,22 +699,23 @@ impl X11Platform {
         drop(timers);
     }
 
-    /// One turn of the host's loop: `first`, then what the server sent, then
-    /// the paint that is due.
+    /// One turn of the loop: `first`, then what the server sent, then the
+    /// paint that is due. An application asked to quit stops after the
+    /// event being handled.
     fn turn(&self, inner: &Inner, first: impl FnOnce()) {
         {
             self.turns.set(self.turns.get().saturating_add(1));
             let _turn = Turn(&self.turns);
             first();
             let mut handled = 0;
-            while handled < EVENTS_PER_TURN && inner.is_open() {
+            while handled < EVENTS_PER_TURN && inner.is_open() && !inner.quitting() {
                 let Some(event) = self.next_event(inner) else {
                     break;
                 };
                 self.event(inner, event);
                 handled += 1;
             }
-            if self.paint_wanted.get() && self.mapped.get() {
+            if self.paint_wanted.get() && self.mapped.get() && !inner.quitting() {
                 self.paint_wanted.set(false);
                 inner.paint_request();
             }
@@ -654,6 +845,25 @@ impl X11Platform {
                 }
             }
             XEvent::DestroyNotify(destroy) if destroy.window == window => self.gone(inner),
+            XEvent::DestroyNotify(destroy) => {
+                if let Some(top) = &self.top {
+                    self.drag_source_gone(inner, top, destroy.window);
+                }
+            }
+            // A host's own messages to a child window are not for it.
+            XEvent::ClientMessage(message) if message.window == window => {
+                self.client_message(inner, &message);
+            }
+            XEvent::SelectionNotify(notify) if notify.requestor == window => {
+                if let Some(top) = &self.top {
+                    self.drag_answered(inner, top, &notify);
+                }
+            }
+            XEvent::PropertyNotify(property) if property.window == window => {
+                if let Some(top) = &self.top {
+                    self.drag_piece(inner, top, &property);
+                }
+            }
             XEvent::UnmapNotify(unmap) if unmap.window == window => {
                 inner.input(RawInput::CaptureLost);
             }
@@ -737,7 +947,12 @@ impl X11Platform {
                 if property.window == self.resources_root
                     && property.atom == u32::from(AtomEnum::RESOURCE_MANAGER) =>
             {
-                inner.on_system_scale(resource_scale(&self.connection, self.resources_root));
+                let scale = resource_scale(&self.connection, self.resources_root);
+                if self.top.is_some() {
+                    self.rescale(inner, scale);
+                } else {
+                    inner.on_system_scale(scale);
+                }
             }
             // Errors too: a request on a window the host destroyed fails,
             // and the notice of that follows.
@@ -941,6 +1156,10 @@ impl X11Platform {
     /// the server would have had we not asked for it: to the first window
     /// from the parent up whose owner wants such events.
     fn pass_on(&self, mut event: KeyPressEvent) {
+        // An application window has no host above it to want the event.
+        if self.top.is_some() {
+            return;
+        }
         let Some(window) = self.id() else { return };
         let kind = event.response_type & !SENT;
         let (x, y) = self.offset.get();
@@ -1030,8 +1249,15 @@ impl X11Platform {
         self.settle();
     }
 
-    pub(crate) fn set_size(&self, size: PhysicalSize) -> Result<PhysicalSize, WindowError> {
+    pub(crate) fn set_size(
+        &self,
+        inner: &Inner,
+        size: PhysicalSize,
+    ) -> Result<PhysicalSize, WindowError> {
         let window = self.id().ok_or(WindowError::Closed)?;
+        // First, so that a window manager that holds a window to its limits
+        // lets a fixed one have its new size.
+        self.write_size_hints(inner, size);
         let aux = ConfigureWindowAux::new()
             .width(side(size.width))
             .height(side(size.height));
@@ -1046,11 +1272,11 @@ impl X11Platform {
     pub(crate) fn set_visible(&self, visible: bool) {
         let Some(window) = self.id() else { return };
         self.mapped.set(visible);
-        let _ = if visible {
-            self.connection.map_window(window)
-        } else {
-            self.connection.unmap_window(window)
-        };
+        match &self.top {
+            _ if visible => drop(self.connection.map_window(window)),
+            Some(top) => self.withdraw(top, window),
+            None => drop(self.connection.unmap_window(window)),
+        }
         self.settle();
     }
 
@@ -1067,7 +1293,7 @@ impl X11Platform {
             }
         };
         let handle = self
-            .context
+            .driver
             .every(period_ms, tick)
             .ok_or_else(|| refused("registering a timer with the host"))?;
         // The timer it replaces is cancelled with nothing borrowed.
@@ -1094,6 +1320,19 @@ impl X11Platform {
         drop(old);
     }
 
+    /// The text on the application's clipboard; a child window has none
+    /// yet.
+    pub(crate) fn read_clipboard(&self) -> Option<String> {
+        self.top.as_ref().and_then(|top| top.clipboard.read())
+    }
+
+    pub(crate) fn write_clipboard(&self, text: &str) -> Result<(), WindowError> {
+        match &self.top {
+            Some(top) => top.clipboard.write(text),
+            None => Err(WindowError::Unavailable("the clipboard")),
+        }
+    }
+
     pub(crate) fn take_focus(&self) {
         let Some(window) = self.id() else { return };
         // Refused by the server, quietly, while the window is not viewable.
@@ -1103,7 +1342,7 @@ impl X11Platform {
         self.settle();
     }
 
-    /// Destroys the window and cancels what it registered with the host. The
+    /// Destroys the window and cancels what it registered with the loop. The
     /// connection closes with the shared state.
     pub(crate) fn destroy(&self) {
         self.stop_reading();

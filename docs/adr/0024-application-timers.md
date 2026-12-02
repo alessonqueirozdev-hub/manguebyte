@@ -99,7 +99,8 @@ they were first set, as the system would when their periods pass, and
   messages, so ticks are late while the thread is busy, and late ones
   are not made up.
 - Only Win32 and the headless backend have applications, so only they
-  have application timers.
+  have application timers. (X11 has had both since ADR 0028, part 4,
+  which says how its loop ticks them.)
 - Not breaking: new methods on `App` and `HeadlessApp`.
 - Tested: on the headless backend, setting, replacing, killing and the
   order of firing, a call that kills a later timer and replaces itself,

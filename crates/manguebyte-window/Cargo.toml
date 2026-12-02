@@ -1,6 +1,6 @@
 [package]
 name = "manguebyte-window"
-description = "Platform windows for the Manguebyte user interface: child windows for plugin editors, application windows and their loop, file drops and file dialogs, with Win32, X11 (child windows) and headless backends."
+description = "Platform windows for the Manguebyte user interface: child windows for plugin editors, application windows and their loop, file drops and file dialogs, with Win32, X11 and headless backends."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -50,7 +50,12 @@ windows-sys = { version = "=0.61.2", features = [
 # rustix, which x11rb already uses, writes to the connection's socket with
 # `MSG_NOSIGNAL` (see `x11::connect`).
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", default-features = false, features = ["net", "std"] }
+rustix = { version = "1", default-features = false, features = [
+    "event",
+    "net",
+    "std",
+    "system",
+] }
 x11rb = { version = "=0.14.0", default-features = false, features = ["xkb"] }
 
 [features]

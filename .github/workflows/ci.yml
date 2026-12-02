@@ -366,6 +366,16 @@ jobs:
           cargo build -p manguebyte-core -p manguebyte-dsp -p manguebyte-midi \
             -p manguebyte-formats --target wasm32-unknown-unknown
           cargo build -p manguebyte --no-default-features --target wasm32-unknown-unknown
+      # The SIMD registers, operation by operation, and the lookup tables, in
+      # a module built with SIMD, against the same definitions and the same
+      # fingerprint as on the other processors.
+      - run: |
+          cargo rustc -p manguebyte-core --release --example simd_register_wasm \
+            --target wasm32-unknown-unknown --crate-type cdylib
+          node crates/manguebyte-core/examples/simd_register_wasm.mjs \
+            target/wasm32-unknown-unknown/release/examples/simd_register_wasm.wasm
+        env:
+          RUSTFLAGS: -D warnings -C target-feature=+simd128
       # The sampler's module plays notes in Node.js and checks their pitch;
       # it fails if the module imports anything. A debug build, because its
       # hostile-file check relies on overflow traps.
@@ -536,14 +546,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      # libasound2-dev: the editors' tests build the framework's host and
-      # the glue's test dependencies, which bring the device backend.
-      - name: Install Xvfb
+      # ALSA's headers because the interface glue's tests build the device
+      # crate, and the editors' tests build the framework's host.
+      - name: Install Xvfb and ALSA headers
         timeout-minutes: 10
         run: sudo apt-get update && sudo apt-get install -y xvfb xauth libasound2-dev
-      - run: cargo test -p manguebyte-window --test x11 --no-run
+      - run: cargo test -p manguebyte-window --test x11 --test x11_app --no-run
+      - run: cargo test -p manguebyte-gui --test x11_app_window --test x11_hosts --no-run
       - run: cargo test -p manguebyte-host --test x11_editors --no-run
-      - run: cargo test -p manguebyte-gui --test x11_hosts --no-run
       # Real child windows in a parent window on a virtual X server: pictures
       # presented and read back with GetImage, input injected with XTEST,
       # and the host's loop played by the test (ADR 0028, decision 5). The
@@ -554,6 +564,20 @@ jobs:
         run: >-
           xvfb-run -a -s "-screen 0 2560x2560x24"
           cargo test -p manguebyte-window --test x11 -- --ignored
+      # Application windows under the application's own loop: the test plays
+      # the window manager, the person and the programs a clipboard or a
+      # drag comes from or goes to (ADR 0028, part 4).
+      - name: Open real application windows under Xvfb
+        timeout-minutes: 10
+        run: >-
+          xvfb-run -a -s "-screen 0 2560x2560x24"
+          cargo test -p manguebyte-window --test x11_app -- --ignored
+      # The same through the interface glue, as a standalone program runs.
+      - name: Open an interface in an application window under Xvfb
+        timeout-minutes: 10
+        run: >-
+          xvfb-run -a -s "-screen 0 2560x2560x24"
+          cargo test -p manguebyte-gui --test x11_app_window -- --ignored
       # The framework's own editors, hosted through CLAP and VST 3 by
       # `manguebyte-host` with the test as the application's loop (ADR 0028,
       # part 3): pictures read back, a drag injected, editors opened and
