@@ -8,8 +8,8 @@
 //! Drag audio files (or any files) from the file manager onto the list;
 //! "Open files" and "Pick folder" add what the dialogs return, and "Save
 //! list" writes the list to the file the save dialog names. Closing the
-//! window ends the program. Windows only for now: elsewhere it says so and
-//! stops.
+//! window ends the program. Windows and Linux (X11) for now: elsewhere it
+//! says so and stops. On Linux the dialogs are not there yet.
 //!
 //! The list and the buttons are widgets of the example's own, written on
 //! `manguebyte_ui::Widget`: the list takes drags whose payload is a

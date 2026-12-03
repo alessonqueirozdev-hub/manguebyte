@@ -19,7 +19,12 @@ pub const MAX_CLIPBOARD_UNITS: usize = 1 << 16;
 /// thread.
 ///
 /// On Win32 it is the system's clipboard, in its Unicode text format, opened
-/// for each call with the window as its owner. On a headless window it is a
+/// for each call with the window as its owner. For an X11 application window
+/// it is the `CLIPBOARD` selection: written text is served by the
+/// application while its loop runs and goes with it, and a read waits for the
+/// selection's owner, at most 2 s without a word from it and 10 s in all. An
+/// X11 child window's reads nothing and refuses to write
+/// ([`WindowError::Unavailable`]). On a headless window it is a
 /// clipboard of the window's own, which the test reads and fills through
 /// [`Headless`](crate::Headless).
 ///

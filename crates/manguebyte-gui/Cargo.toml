@@ -57,5 +57,10 @@ manguebyte-core.workspace = true
 manguebyte-dsp.workspace = true
 manguebyte-vst3.workspace = true
 
+# The X11 test of an application window reads it back and plays the person
+# and the window manager over a connection of its own.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = { version = "=0.14.0", default-features = false, features = ["xtest"] }
+
 [lints]
 workspace = true

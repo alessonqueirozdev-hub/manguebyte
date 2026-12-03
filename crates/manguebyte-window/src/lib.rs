@@ -18,7 +18,7 @@
 //! system's dialogs for opening files, picking a folder and saving
 //! ([`WindowCx::open_files`], [`FileDialog`]). ADR 0010 says why and how.
 //!
-//! Two backends implement it:
+//! Three backends implement it:
 //!
 //! - **Win32** (on Windows): a `WS_CHILD` window inside a `Win32` parent,
 //!   or an overlapped top-level window, presenting with
@@ -26,6 +26,19 @@
 //!   `IFileOpenDialog` and `IFileSaveDialog`. See the `win32` module
 //!   (built on Windows only) for what it does and does not do to the
 //!   process.
+//! - **macOS** (on macOS, child windows only): an `NSView` inside a `Cocoa`
+//!   parent, presenting as layer contents. See the `macos` module (built on
+//!   macOS only) for what it does and does not do, including what is not
+//!   there yet.
+//! - **X11** (on Linux): a child window inside an X11 parent, for plugin
+//!   editors, made with [`Window::open_with_context`] and driven by the
+//!   host's loop; or an application's own top-level window, driven by
+//!   [`App::run`], with the clipboard and drops through XDND. Neither has
+//!   a thread of its own. It presents with `PutImage`, speaks to the server
+//!   in pure Rust (neither libX11 nor libxcb), and takes its scale from
+//!   `Xft.dpi`. It has no file dialogs yet, its child windows have no
+//!   clipboard or drops, and the plugin formats and the interface glue do
+//!   not open editors with it yet (ADR 0028).
 //! - **Headless** ([`Window::headless`], [`App::headless`], on every
 //!   system): no system window at all. A test drives it through
 //!   [`Headless`], which injects [`RawInput`], exposes, resizes, fires
@@ -33,12 +46,14 @@
 //!   the dialogs' answers, and reads back what the window shows, and
 //!   through [`HeadlessApp`], which posts the steps the loop runs.
 //!
-//! Both run the same code for everything but the system calls: damage
+//! All run the same code for everything but the system calls: damage
 //! merging ([`Damage`]), the back buffer and its pixel conversion, the
 //! conversion from device to logical pixels, pointer capture and click
 //! counting, timers, the text caret, and the queue that keeps the handler
-//! from being re-entered. Each has a [`Clipboard`]: the system's on Win32,
-//! one of the window's own when headless.
+//! from being re-entered. A [`Clipboard`] is the system's on Win32 and for
+//! X11 application windows, and one of the window's own when headless; an
+//! X11 child window's reads nothing and refuses to write, and macOS has
+//! none yet.
 //!
 //! # Units
 //!
@@ -97,13 +112,15 @@
 //!
 //! Nothing here keeps mutable statics, starts threads, installs hooks or
 //! changes a process-wide setting, and no name it gives the system is the
-//! same in two binaries (ADR 0007). This crate never reaches a crate that
-//! processes audio.
+//! same in two binaries (ADR 0007); the X11 backend gives the server no
+//! name of its own. This crate never reaches a crate that processes
+//! audio.
 
 #![deny(unsafe_code)]
 
 mod app;
 mod clipboard;
+mod cocoa;
 mod convert;
 mod damage;
 mod dialog;
@@ -118,6 +135,12 @@ mod window;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 pub mod win32;
+#[cfg(target_os = "linux")]
+mod x11;
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub mod macos;
 
 pub use app::{App, AppWindowOptions, HeadlessApp, RunEnd};
 pub use clipboard::{Clipboard, MAX_CLIPBOARD_UNITS};
@@ -132,7 +155,7 @@ pub use event::{
 pub use headless::Headless;
 pub use manguebyte_gfx::{IRect, Pixmap};
 pub use manguebyte_plugin::editor::{ParentWindow, WindowApi};
-pub use window::{Window, WindowCx, WindowError, WindowOptions};
+pub use window::{MAX_ICON_SIDE, Window, WindowCx, WindowError, WindowOptions};
 
 /// Whether the person lets interfaces animate: false when they asked the
 /// system for less motion. On Windows this is the "Animation effects"

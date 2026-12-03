@@ -17,7 +17,7 @@ Documentation: <https://docs.rs/manguebyte-gui>
   an interface in a window of a `manguebyte_window::App`, for a standalone
   program or a plugin run as one, with close requests the application
   answers, files dropped onto widgets and the system's file dialogs
-  (ADR 0010). Windows only for now.
+  (ADR 0010), on Windows and on Linux (X11; no file dialogs there yet).
 - Zoom to fit: `Editor::with_zoom_to_fit(min_zoom)` keeps the layout at
   the editor's design size and draws it as large as the window allows,
   with bars in the theme's colour around it, in a host and in an

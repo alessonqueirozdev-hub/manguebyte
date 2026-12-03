@@ -12,8 +12,8 @@
 //! has the focus, with the letters A to K; shape the envelope. Files
 //! dragged from the file manager onto the map make zones too, named by
 //! the files (this example does not load them). What the application
-//! polls is printed. Windows only for now: elsewhere it says so and
-//! stops.
+//! polls is printed. Windows and Linux (X11) for now: elsewhere it says so
+//! and stops.
 //!
 //! The same screen is drawn headless into PNG files by
 //! `cargo run -p manguebyte-ui --example sampler_screen`.

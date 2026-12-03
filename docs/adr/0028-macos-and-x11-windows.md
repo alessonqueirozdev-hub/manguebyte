@@ -96,6 +96,36 @@ Platform accessibility (AccessKit or our own adapters) stays out, as ADR 0007
 decision 6 says: each adapter comes after a test with two plugin binaries in
 one process on that platform.
 
+## As built
+
+**Part 1, X11 child windows.** A window in an X11 parent needs the host's
+loop, which `Window::open` has no way to take, so it is made with
+`Window::open_with_context`, given the editor's `EditorContext`; `open`
+answers `WindowError::NoHostLoop` for an X11 parent. The context offers
+neither or either of a descriptor watch and timers: with no watch, a 16 ms
+timer reads the connection; with no timers, the window's own timers are
+refused; with neither, no window opens. One extension is used, XKB, so that
+a held key's repeats are told apart and a new keyboard map is heard of. The
+window has to itself a connection to the server `DISPLAY` names.
+
+**Part 4, application windows on X11.** `App::new` connects to the server
+`DISPLAY` names. An application window is the same X11 backend as a child
+window with a top-level window under it and a connection of its own, and the
+application has one more connection, with a window never shown, which owns
+the clipboard for all of its windows: a window can then paste what another
+copied without waiting on itself. `App::run` waits with `poll` on all those
+connections and on the nearest timer and handles one thing at a time, so
+that a `quit` ends it after the event being handled; the timers of windows
+and of the application share it. The clipboard takes pieces (`INCR`) both
+ways, and a read waits at most 2 s without a word from the owner and 10 s in
+all. Drops are XDND 3 to 5; the window answers the source once the data has
+come, never waiting for it. There is no resource for an icon on Linux, so
+a program gives one to its window (`Window::set_icon`). A new `Xft.dpi` changes the scale and then the
+size, as `WM_DPICHANGED` does. The only names asked of the server are
+standard ones. File dialogs are part 6; what else is left is TECH_DEBT item
+127. Proved under `Xvfb` with no window manager, the test playing the
+manager, the person and the other programs.
+
 ## Consequences
 
 - Two dependencies arrive, each on one platform only, and each from a family

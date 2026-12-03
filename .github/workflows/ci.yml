@@ -366,6 +366,16 @@ jobs:
           cargo build -p manguebyte-core -p manguebyte-dsp -p manguebyte-midi \
             -p manguebyte-formats --target wasm32-unknown-unknown
           cargo build -p manguebyte --no-default-features --target wasm32-unknown-unknown
+      # The SIMD registers, operation by operation, and the lookup tables, in
+      # a module built with SIMD, against the same definitions and the same
+      # fingerprint as on the other processors.
+      - run: |
+          cargo rustc -p manguebyte-core --release --example simd_register_wasm \
+            --target wasm32-unknown-unknown --crate-type cdylib
+          node crates/manguebyte-core/examples/simd_register_wasm.mjs \
+            target/wasm32-unknown-unknown/release/examples/simd_register_wasm.wasm
+        env:
+          RUSTFLAGS: -D warnings -C target-feature=+simd128
       # The sampler's module plays notes in Node.js and checks their pitch;
       # it fails if the module imports anything. A debug build, because its
       # hostile-file check relies on overflow traps.
@@ -529,6 +539,63 @@ jobs:
       - run: ./scripts/bundle-clap.sh mangue-duck "Mangue Duck"
       - run: ./scripts/bundle-clap.sh mangue-pluck "Mangue Pluck"
       - run: cargo test -p mangue-duck --test two_binaries -- --ignored
+
+  window-probe-macos:
+    name: Window probe (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      # The macOS backend is compiled on macOS only. First as a plugin builds
+      # it, without the testing helpers and their features; then everything.
+      - run: cargo clippy -p manguebyte-window --lib
+      - run: cargo clippy -p manguebyte-window --all-targets --all-features
+      # Opens a view inside a window's view, has it and its layer draw into
+      # bitmaps (no screen-recording permission), compares the pixels, sends
+      # it NSEvents, and loads two copies of a library with a view of its own
+      # into one process (ADR 0028, decision 5). A runner that shows no
+      # window fails the job.
+      - run: cargo test -p manguebyte-window
+  window-probe-x11:
+    name: Window probe (X11)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # ALSA's headers because the interface glue's tests build the device
+      # crate.
+      - name: Install Xvfb and ALSA headers
+        timeout-minutes: 10
+        run: sudo apt-get update && sudo apt-get install -y xvfb xauth libasound2-dev
+      - run: cargo test -p manguebyte-window --test x11 --test x11_app --no-run
+      - run: cargo test -p manguebyte-gui --test x11_app_window --no-run
+      # Real child windows in a parent window on a virtual X server: pictures
+      # presented and read back with GetImage, input injected with XTEST,
+      # and the host's loop played by the test (ADR 0028, decision 5). The
+      # tests are ignored everywhere else, where there is no server. The
+      # screen is large enough for a picture that needs two requests.
+      - name: Open real windows under Xvfb
+        timeout-minutes: 10
+        run: >-
+          xvfb-run -a -s "-screen 0 2560x2560x24"
+          cargo test -p manguebyte-window --test x11 -- --ignored
+      # Application windows under the application's own loop: the test plays
+      # the window manager, the person and the programs a clipboard or a
+      # drag comes from or goes to (ADR 0028, part 4).
+      - name: Open real application windows under Xvfb
+        timeout-minutes: 10
+        run: >-
+          xvfb-run -a -s "-screen 0 2560x2560x24"
+          cargo test -p manguebyte-window --test x11_app -- --ignored
+      # The same through the interface glue, as a standalone program runs.
+      - name: Open an interface in an application window under Xvfb
+        timeout-minutes: 10
+        run: >-
+          xvfb-run -a -s "-screen 0 2560x2560x24"
+          cargo test -p manguebyte-gui --test x11_app_window -- --ignored
 
   layering:
     name: Layering
