@@ -861,6 +861,9 @@ impl Platform {
         kind: DialogKind,
         dialog: &FileDialog,
     ) -> Result<Option<Vec<PathBuf>>, WindowError> {
+        // Only the X11 backend needs the window's shared state.
+        #[cfg(not(target_os = "linux"))]
+        let _ = inner;
         match self {
             Platform::Headless(p) => Ok(p.dialog(kind, dialog)),
             #[cfg(windows)]

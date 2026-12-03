@@ -309,6 +309,8 @@ mod tests {
     }
 
     #[test]
+    // A socket, which Miri's isolation refuses.
+    #[cfg_attr(miri, ignore)]
     fn serials_are_never_zero() {
         let (ours, _theirs) = UnixStream::pair().expect("a pair");
         let mut connection = Connection {

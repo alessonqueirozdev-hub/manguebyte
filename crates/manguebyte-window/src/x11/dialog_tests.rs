@@ -95,6 +95,8 @@ fn a_single_file_dialog_has_no_multiple_and_a_folder_dialog_no_filters() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn a_save_dialog_sends_the_name_and_the_folder_if_it_is_there() {
     let dialog = FileDialog::new()
         .with_file_name("song\0.wav")
@@ -127,6 +129,8 @@ fn a_save_dialog_sends_the_name_and_the_folder_if_it_is_there() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn a_name_with_no_extension_gets_the_first_filters_unless_that_file_exists() {
     let dialog = FileDialog::new().with_filter("Presets", ["mbpreset", "json"]);
     let folder = std::env::temp_dir().join(format!("manguebyte-dialog-ext-{}", std::process::id()));
@@ -442,6 +446,8 @@ fn error_text(result: Result<Option<Vec<PathBuf>>, WindowError>) -> String {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn a_dialog_asks_the_portal_and_returns_what_was_chosen() {
     let (endpoint, thread) = fake(|portal| {
         portal.version(4);
@@ -488,6 +494,8 @@ fn a_dialog_asks_the_portal_and_returns_what_was_chosen() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn a_dialog_without_a_title_has_the_default_for_its_kind() {
     for (kind, title, member) in [
         (DialogKind::OpenFiles, "Open", "OpenFile"),
@@ -507,6 +515,8 @@ fn a_dialog_without_a_title_has_the_default_for_its_kind() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn a_folder_is_asked_for_with_the_directory_option() {
     let (endpoint, thread) = fake(|portal| {
         portal.version(3);
@@ -520,6 +530,8 @@ fn a_folder_is_asked_for_with_the_directory_option() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn a_save_gets_the_default_extension() {
     let (endpoint, thread) = fake(|portal| {
         portal.version(4);
@@ -550,6 +562,8 @@ fn a_save_gets_the_default_extension() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn the_answer_may_come_before_the_requests_path() {
     let (endpoint, thread) = fake(|portal| {
         portal.version(4);
@@ -569,6 +583,8 @@ fn the_answer_may_come_before_the_requests_path() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn an_answer_from_anyone_but_the_portal_or_about_another_request_is_ignored() {
     let (endpoint, thread) = fake(|portal| {
         portal.version(4);
@@ -593,6 +609,8 @@ fn an_answer_from_anyone_but_the_portal_or_about_another_request_is_ignored() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn a_dialog_ended_in_another_way_is_dismissed_not_failed() {
     // What the GTK backend answers to Escape: "ended some other way".
     for code in [1, 2, 3] {
@@ -610,6 +628,8 @@ fn a_dialog_ended_in_another_way_is_dismissed_not_failed() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn what_is_not_a_chosen_file_is_an_error() {
     for (code, uris, wanted) in [
         (
@@ -635,6 +655,8 @@ fn what_is_not_a_chosen_file_is_an_error() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn no_portal_is_said_in_words() {
     let (endpoint, thread) = fake(|portal| {
         let call = portal.call();
@@ -651,6 +673,8 @@ fn no_portal_is_said_in_words() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn a_portal_without_a_file_chooser_is_said_in_words() {
     let (endpoint, thread) = fake(|portal| {
         let call = portal.call();
@@ -667,6 +691,8 @@ fn a_portal_without_a_file_chooser_is_said_in_words() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn a_chooser_too_old_for_folders_is_said_in_words_and_still_opens_files() {
     let (endpoint, thread) = fake(|portal| {
         portal.version(2);
@@ -685,6 +711,8 @@ fn a_chooser_too_old_for_folders_is_said_in_words_and_still_opens_files() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn a_refused_dialog_is_the_portals_word() {
     let (endpoint, thread) = fake(|portal| {
         portal.version(4);
@@ -705,6 +733,8 @@ fn a_refused_dialog_is_the_portals_word() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn a_refused_match_rule_ends_the_dialog() {
     let (endpoint, thread) = fake(|portal| {
         let call = portal.read().expect("AddMatch");
@@ -721,6 +751,8 @@ fn a_refused_match_rule_ends_the_dialog() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn the_portal_leaving_the_bus_ends_the_dialog() {
     let (endpoint, thread) = fake(|portal| {
         portal.version(4);
@@ -755,6 +787,8 @@ fn the_portal_leaving_the_bus_ends_the_dialog() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn a_closed_bus_ends_the_dialog() {
     let (endpoint, thread) = fake(|portal| {
         portal.version(4);
@@ -766,6 +800,8 @@ fn a_closed_bus_ends_the_dialog() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn nonsense_from_the_bus_ends_the_dialog_with_an_error() {
     let (endpoint, thread) = fake(|portal| {
         portal.version(4);
@@ -780,6 +816,8 @@ fn nonsense_from_the_bus_ends_the_dialog_with_an_error() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn a_portal_that_does_not_answer_in_time_ends_the_dialog() {
     let (endpoint, thread) = fake(|portal| {
         let _ = portal.read();
@@ -795,6 +833,8 @@ fn a_portal_that_does_not_answer_in_time_ends_the_dialog() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn a_peer_in_the_other_byte_order_is_understood() {
     let (endpoint, thread) = fake(|portal| {
         portal.big = true;
@@ -808,6 +848,8 @@ fn a_peer_in_the_other_byte_order_is_understood() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn cancelling_closes_the_portals_request() {
     let (endpoint, thread) = fake(|portal| {
         portal.version(4);
@@ -838,6 +880,8 @@ fn cancelling_closes_the_portals_request() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn cancelling_before_the_request_has_a_path_waits_for_it() {
     let (endpoint, thread) = fake(|portal| {
         portal.version(4);
@@ -867,6 +911,8 @@ fn cancelling_before_the_request_has_a_path_waits_for_it() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn a_bus_that_cannot_be_reached_is_said_in_words() {
     let why = match Request::start(
         Endpoint::Address("unix:path=/nonexistent/for/a/test".into()),
@@ -893,6 +939,8 @@ fn a_bus_that_cannot_be_reached_is_said_in_words() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn a_bus_that_refuses_the_user_is_said_in_words() {
     let (ours, theirs) = UnixStream::pair().expect("a pair");
     let thread = std::thread::spawn(move || {
@@ -1128,6 +1176,8 @@ fn portal<R: Send + 'static>(
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn a_real_bus_takes_what_is_sent_and_gives_the_answer_back() {
     for abstract_socket in [false, true] {
         let Some(bus) = daemon(abstract_socket) else {
@@ -1165,6 +1215,8 @@ fn a_real_bus_takes_what_is_sent_and_gives_the_answer_back() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn a_real_bus_with_no_portal_says_so() {
     let Some(bus) = daemon(false) else {
         return;
@@ -1179,6 +1231,8 @@ fn a_real_bus_with_no_portal_says_so() {
 }
 
 #[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
 fn a_real_bus_tells_the_portal_when_the_dialog_is_cancelled() {
     let Some(bus) = daemon(false) else {
         return;
