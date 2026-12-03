@@ -213,6 +213,17 @@ of a run no budget touched.
   about a second of them, or when its callback panics
   (`Error::CallbackPanicked`), and says so.
 
+### Fixed
+
+- A NaN delay time no longer reaches a delay line's buffer index
+  arithmetic (issue [#23](https://github.com/alessonqueirozdev-hub/manguebyte/issues/23),
+  TECH_DEBT 29). `DelayLine::read` and the `Delay` setters clamped with
+  `f64::clamp`, which passes a NaN through; they now use the same rule as
+  `read_nearest` and `read_cubic`. A NaN delay reads the most recent
+  sample, `Delay::set_time` takes a NaN as the shortest time,
+  `set_feedback` as no feedback and `set_mix` as all dry, so a NaN from a
+  modulator or a host parameter can no longer make every later output NaN.
+
 ## [0.2.0] - 2026-11-12
 
 The second release on crates.io: 27 crates, two of them new,
