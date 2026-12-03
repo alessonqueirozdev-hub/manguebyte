@@ -39,8 +39,10 @@
 //!   `Xft.dpi`. Its application windows show the system's file dialogs
 //!   through the XDG desktop portal, with a small D-Bus client of the
 //!   crate's own (ADR 0030); its child windows have no clipboard, drops or
-//!   dialogs, and the plugin formats and the interface glue do not open
-//!   editors with it yet (ADR 0028).
+//!   dialogs. The interface glue opens editors in its child windows, so the
+//!   CLAP and VST 3 wrappers do in a host that gives the editor a loop; this
+//!   is tested under `Xvfb` with the framework's own host, not in a DAW
+//!   (ADR 0028).
 //! - **Headless** ([`Window::headless`], [`App::headless`], on every
 //!   system): no system window at all. A test drives it through
 //!   [`Headless`], which injects [`RawInput`], exposes, resizes, fires

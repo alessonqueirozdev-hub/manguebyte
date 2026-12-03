@@ -34,7 +34,7 @@
 //! | Events out | From `process` and from `flush`: an editor's gestures as gesture begin, value and gesture end, and a parameter changed by anything other than the host as a value. The host's own values, restored state included, are never sent back. An event the host's list refuses is sent again on the next block or flush |
 //! | State | Saved and restored as text; another plugin's state is refused |
 //! | Latency | Reported from the plugin each time it is activated |
-//! | Editor | For a plugin with an [editor](manguebyte_plugin::editor): `gui` for the `win32`, `cocoa` and `x11` window APIs, which passes the window handle the host gives on to the editor, and the host's `timer-support` and `posix-fd-support` as the editor's loop. There is no window backend yet: this is tested through the C interface against a fake editor and a fake host |
+//! | Editor | For a plugin with an [editor](manguebyte_plugin::editor): `gui` for the `win32`, `cocoa` and `x11` window APIs, which passes the window handle the host gives on to the editor, and the host's `timer-support` and `posix-fd-support` as the editor's loop. The system's window is the plugin's own: Win32 and X11 (on Linux, in the host's loop, or a 16 ms timer where the host has no descriptors), not Cocoa yet. This is tested through the C interface against a fake editor and a fake host, and, in `manguebyte-host`, against the real windows on Windows and under Xvfb. No third-party host has been tried |
 //!
 //! A panic inside the plugin is caught at the boundary and reported to the
 //! host as an error, rather than unwinding into it or aborting it.

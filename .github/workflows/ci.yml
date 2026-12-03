@@ -566,7 +566,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       # ALSA's headers because the interface glue's tests build the device
-      # crate.
+      # crate, and the editors' tests build the framework's host.
       - name: Install Xvfb and ALSA headers
         timeout-minutes: 10
         run: sudo apt-get update && sudo apt-get install -y xvfb xauth libasound2-dev
@@ -574,7 +574,8 @@ jobs:
       # The file dialogs' tests start a private dbus-daemon (ADR 0030): it
       # must be there, or they would only say they were skipped.
       - run: which dbus-daemon
-      - run: cargo test -p manguebyte-gui --test x11_app_window --no-run
+      - run: cargo test -p manguebyte-gui --test x11_app_window --test x11_hosts --no-run
+      - run: cargo test -p manguebyte-host --test x11_editors --no-run
       # Real child windows in a parent window on a virtual X server: pictures
       # presented and read back with GetImage, input injected with XTEST,
       # and the host's loop played by the test (ADR 0028, decision 5). The
@@ -611,6 +612,21 @@ jobs:
         run: >-
           xvfb-run -a -s "-screen 0 2560x2560x24"
           cargo test -p manguebyte-gui --test x11_app_window -- --ignored
+      # The framework's own editors, hosted through CLAP and VST 3 by
+      # `manguebyte-host` with the test as the application's loop (ADR 0028,
+      # part 3): pictures read back, a drag injected, editors opened and
+      # closed many times, two plugin binaries in one process, and hosts
+      # that give the editor no loop to run from.
+      - name: Open the plugins' editors under Xvfb
+        timeout-minutes: 20
+        run: >-
+          xvfb-run -a -s "-screen 0 2560x2560x24"
+          cargo test -p manguebyte-host --test x11_editors -- --ignored --test-threads 1
+      - name: Refuse hosts with no loop under Xvfb
+        timeout-minutes: 10
+        run: >-
+          xvfb-run -a
+          cargo test -p manguebyte-gui --test x11_hosts -- --include-ignored
 
   layering:
     name: Layering

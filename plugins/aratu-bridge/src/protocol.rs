@@ -56,6 +56,12 @@ pub mod page {
     pub const REMOVE_PART: u8 = 0x12;
     /// `u16` part, `u16` 0, `u32` chain bits.
     pub const SET_CHAIN: u8 = 0x13;
+    /// `u16` part, `u16` 0, then the tuning message
+    /// ([`manguebyte_web::tune`]): the part plays in that tuning from the
+    /// next frame rendered. Answered with a status:
+    /// `ffi::status::BAD_TUNING` and the text that says why, or
+    /// `ffi::status::NOT_TUNABLE` for a part that plays drums.
+    pub const SET_TUNING: u8 = 0x14;
     /// `u16` part, `u16` 0, then the SFZ text in UTF-8. Answered with the
     /// files it names, a JSON array.
     pub const SFZ_BEGIN: u8 = 0x20;
@@ -111,6 +117,12 @@ pub mod query {
     /// `u32` latency in frames, `u32` largest block, `f64` how far ahead,
     /// in seconds, a page should send events.
     pub const LATENCY: u32 = 6;
+    /// `u32` the revision of the engine interface
+    /// ([`manguebyte_web::ffi::ABI_REVISION`]): what the plugin has been
+    /// given since interface 2 without changing it. A plugin that predates
+    /// the query answers [`status::UNSUPPORTED`](super::status::UNSUPPORTED),
+    /// which is revision 0.
+    pub const REVISION: u32 = 7;
 }
 
 /// Notice codes.

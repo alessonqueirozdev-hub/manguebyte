@@ -402,10 +402,11 @@ fn hostile_calls_in_random_orders_never_break_the_engine() {
                         };
                         let chain =
                             [0, 1, 2, 3, Chain::ALL_BITS, 1 << 13][(roll >> 20) as usize % 6];
+                        let unknown = Chain::from_bits(chain).is_none();
                         let result = ffi::mb_create_part(engine, part, kind, chain);
                         let expected = if kind >= InstrumentKind::ALL.len() as u32 {
                             status::BAD_INSTRUMENT
-                        } else if chain > Chain::ALL_BITS {
+                        } else if unknown {
                             status::BAD_CHAIN
                         } else if !parts.contains(&part) && parts.len() == 6 {
                             status::TOO_MANY_PARTS

@@ -3,7 +3,8 @@
 
 use manguebyte_core::AudioBuffer;
 use manguebyte_dsp::event::{Event as NoteEvent, EventKind, Expression, NoteRef};
-use manguebyte_dsp::{ProcessSpec, Processor};
+use manguebyte_dsp::{ProcessSpec, Processor, Tuning};
+use manguebyte_midi::MidiMessage;
 use manguebyte_params::{Param, ParamId};
 use manguebyte_sampler::{Instrument, Interpolation, Sampler, SamplerLoader};
 
@@ -60,6 +61,9 @@ pub(crate) struct SampledInstrument {
     /// What the samples are played at: [`SAMPLER_LEVEL_DB`], and the
     /// make-up while the part normalises.
     trim: Trim,
+    /// A buffer of no frames, to have the sampler apply what is waiting
+    /// without rendering, made once so that doing it never allocates.
+    no_frames: AudioBuffer<f32>,
 }
 
 impl SampledInstrument {
@@ -80,6 +84,7 @@ impl SampledInstrument {
             provisional_db: None,
             normalize: params.normalize.value(),
             trim: Trim::new(gain_of(SAMPLER_LEVEL_DB) as f32, spec.sample_rate),
+            no_frames: AudioBuffer::new(2, 0),
         };
         instrument.set_param(params::SAMPLER_INTERPOLATION, params.interpolation.plain());
         instrument
@@ -295,6 +300,41 @@ impl SampledInstrument {
                 },
             });
         }
+    }
+
+    /// Sets controller `controller` to `value`, 0 to 1, from this frame, as
+    /// the sampler's `<opcode>_onccN` modulations read it (see
+    /// [`Sampler::set_controller`]): the value moves there over 10 ms. The
+    /// pedal and the channel mode messages (controllers 64 and 120 to 127)
+    /// also do what a MIDI message for them does on `channel`.
+    ///
+    /// The change takes hold before the next note on this frame, which starts
+    /// from where the controller is then, and so from where it was.
+    pub(crate) fn controller(&mut self, channel: u8, controller: u16, value: f64) {
+        let value = value.clamp(0.0, 1.0);
+        if matches!(controller, 64 | 120..=127) {
+            // MIDI's own meaning of these, from the 7-bit value they carry.
+            self.sampler.handle_event(&NoteEvent {
+                offset: 0,
+                kind: EventKind::Midi(MidiMessage::ControlChange {
+                    channel,
+                    controller: controller as u8,
+                    value: (value * 127.0).round() as u8,
+                }),
+            });
+        }
+        if !(120..128).contains(&controller) {
+            self.sampler.set_controller(controller, value as f32, 0);
+            // Rendering no frames puts the change in place now, ahead of the
+            // events on this frame that follow.
+            self.sampler.process(&mut self.no_frames);
+        }
+    }
+
+    /// Plays from now on in `tuning`: new notes take their keys' pitches
+    /// from it, and a key it leaves unmapped does not sound. Real-time safe.
+    pub(crate) fn set_tuning(&mut self, tuning: &Tuning) {
+        self.sampler.set_tuning(tuning);
     }
 
     /// Drums are one-shots: a note off reaches only the sampler, whose

@@ -11,11 +11,13 @@
 // createPart, setInstrument, removePart, setChain, setEffect(s), setMaster,
 // setSend, setPreset, setRotary, noteOn, noteOff, setParam, allNotesOff,
 // choke, cancel, loadSfz, sync, latency, stats, params, masterParams,
-// drumMapJson, partChain, close. So code written for the local engine
-// switches to the DAW with the one call that makes the engine. What the
-// plugin cannot answer over the network (paramValue, activeVoices,
-// effectCurve, effectRunning, partScope, partLevels) rejects with an
-// error that says so. docs/ARATU_BRIDGE.md has the protocol.
+// drumMapJson, partChain, setController, setTuning, close. So code written
+// for the local engine switches to the DAW with the one call that makes the
+// engine. What the plugin cannot answer over the network (paramValue,
+// activeVoices, effectCurve, effectRunning, partScope, partLevels,
+// keyFrequency, partLatency) rejects with an error that says so.
+// `revision` is the plugin's (0 for one from before tunings, controllers and
+// the effects added after 0.2.0). docs/ARATU_BRIDGE.md has the protocol.
 //
 // Time. The DAW's transport is the clock. The plugin reports where the
 // DAW is (`transport`: playing, tempo, beat, time signature, loop, epoch)
@@ -43,7 +45,7 @@
 // what is still to come after a jump. In 'beats' mode the page plans again
 // from the transport after a jump (`ontransport` says `jumped`).
 
-import { ManguebyteEngine, STATUS } from './engine.js';
+import { CHAIN, ManguebyteEngine, STATUS } from './engine.js';
 import { RECORD_SIZE, encodeRecord, paramId } from './ring.js';
 
 /** The version of the bridge protocol (`protocol::PROTOCOL_VERSION`). */
@@ -65,6 +67,7 @@ export const MESSAGE = Object.freeze({
   setInstrument: 0x11,
   removePart: 0x12,
   setChain: 0x13,
+  setTuning: 0x14,
   sfzBegin: 0x20,
   sfzFile: 0x21,
   sfzFinish: 0x22,
@@ -87,6 +90,7 @@ export const QUERY = Object.freeze({
   partChain: 4,
   stats: 5,
   latency: 6,
+  revision: 7,
 });
 
 /** Notice codes (`protocol::notice`). */
@@ -183,8 +187,14 @@ function u32(value) {
   return bytes;
 }
 
+/** Whether a chain given to createPart or setChain is 'all'. */
+function isAll(chain) {
+  return chain === 'all' || chain === CHAIN.all;
+}
+
 const UNSUPPORTED = new Set([
   'paramValue', 'activeVoices', 'effectCurve', 'effectRunning', 'partScope', 'partLevels', 'masterParamValue',
+  'keyFrequency', 'partLatency',
 ]);
 
 export class AratuBridge extends ManguebyteEngine {
@@ -570,6 +580,52 @@ export class AratuBridge extends ManguebyteEngine {
     if (status !== 0) throw new Error(`${type}: ${statusText(status)}`);
   }
 
+  /**
+   * Asks the plugin for the revision of the engine interface it has
+   * (`ffi::ABI_REVISION`), keeps it as `revision` and returns it. A plugin
+   * that predates the question answers that it is not available, which is
+   * revision 0: no tunings, no controllers, only the thirteen effects of
+   * 0.2.0. Not asked on connecting, so that what a page sends first is the
+   * hello and what it means to send.
+   */
+  async queryRevision() {
+    try {
+      const { status, body } = await this.query(QUERY.revision);
+      this.revision = status === 0 && body.byteLength >= 4
+        ? new DataView(body.buffer, body.byteOffset, body.byteLength).getUint32(0, true)
+        : 0;
+    } catch {
+      this.revision = 0;
+    }
+    return this.revision;
+  }
+
+  /**
+   * As the engine's createPart. 'all' is every effect there is, which a
+   * plugin of revision 0 does not know: it refuses the bits it has not got,
+   * and the part is made with the thirteen effects it had, which is what
+   * 'all' meant when it was written.
+   */
+  createPart(part, kind = 'synth', chain = 'full') {
+    // A bad kind or chain throws at once, as the engine's does.
+    const made = super.createPart(part, kind, chain);
+    if (!isAll(chain)) return made;
+    return made.catch((error) => {
+      if (!/unknown chain bit/.test(String(error.message))) throw error;
+      return super.createPart(part, kind, CHAIN.all_0_2);
+    });
+  }
+
+  /** As the engine's setChain, with the fallback of createPart. */
+  setChain(part, chain) {
+    const set = super.setChain(part, chain);
+    if (!isAll(chain)) return set;
+    return set.catch((error) => {
+      if (!/unknown chain bit/.test(String(error.message))) throw error;
+      return super.setChain(part, CHAIN.all_0_2);
+    });
+  }
+
   async query(what, argument = 0) {
     return this.ask(MESSAGE.query, concat(u32(what), u32(argument)));
   }
@@ -583,6 +639,13 @@ export class AratuBridge extends ManguebyteEngine {
       case 'masterParamsJson': {
         const { status, body } = await this.query(QUERY[type], fields.part ?? 0);
         return status === 0 ? body : null;
+      }
+      case 'setTuning': {
+        const { status, body } = await this.ask(
+          MESSAGE.setTuning,
+          concat(u16(fields.part), u16(0), new Uint8Array(fields.bytes)),
+        );
+        return { status, error: body };
       }
       case 'sync': {
         const { status } = await this.ask(MESSAGE.sync, new Uint8Array(0));

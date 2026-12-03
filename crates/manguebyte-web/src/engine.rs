@@ -3,6 +3,7 @@
 use core::fmt;
 
 use manguebyte_core::{AudioBuffer, NoDenormals, vector};
+use manguebyte_dsp::Tuning;
 use manguebyte_dsp::{ProcessSpec, Processor, Voice};
 use manguebyte_params::{Param, ParamId, ParamSet};
 
@@ -226,6 +227,14 @@ impl InstrumentKind {
         matches!(self, Self::Sampler | Self::SamplerKit)
     }
 
+    /// Whether the keys of parts of this kind are pitches, which a
+    /// [`Tuning`] can change: every kind but the drums, whose keys are
+    /// drums ([`Drums`](Self::Drums), [`AnalogKit`](Self::AnalogKit) and
+    /// [`DrumKit`](Self::DrumKit)).
+    pub const fn is_tunable(self) -> bool {
+        !matches!(self, Self::Drums | Self::AnalogKit | Self::DrumKit)
+    }
+
     /// Whether parts of this kind play one note at a time, sliding from a
     /// note to the next one struck while it is held: the kick bass and the
     /// acid bass.
@@ -296,6 +305,22 @@ pub struct Chain {
     pub autopan: bool,
     /// The delay (`delay.*`).
     pub delay: bool,
+    /// The formant filter (`formant.*`).
+    pub formant: bool,
+    /// The tape saturation (`tape.*`).
+    pub tape: bool,
+    /// The ring modulator (`ringmod.*`).
+    pub ringmod: bool,
+    /// The frequency shifter (`freqshift.*`).
+    pub freqshift: bool,
+    /// The transient shaper (`transient.*`).
+    pub transient: bool,
+    /// The three-band compressor (`multiband.*`).
+    pub multiband: bool,
+    /// The stereo widener (`widener.*`).
+    pub widener: bool,
+    /// The granular delay (`granular.*`).
+    pub granular: bool,
 }
 
 impl Chain {
@@ -321,6 +346,14 @@ impl Chain {
         tremolo: false,
         autopan: false,
         delay: false,
+        formant: false,
+        tape: false,
+        ringmod: false,
+        freqshift: false,
+        transient: false,
+        multiband: false,
+        widener: false,
+        granular: false,
     };
     /// Every stage.
     pub const ALL: Self = Self {
@@ -337,18 +370,28 @@ impl Chain {
         tremolo: true,
         autopan: true,
         delay: true,
+        formant: true,
+        tape: true,
+        ringmod: true,
+        freqshift: true,
+        transient: true,
+        multiband: true,
+        widener: true,
+        granular: true,
     };
     /// The bit of [`bits`](Self::bits) for the low-pass.
     pub const LOWPASS_BIT: u32 = 1;
     /// The bit of [`bits`](Self::bits) for the reverb.
     pub const REVERB_BIT: u32 = 2;
     /// Every bit [`from_bits`](Self::from_bits) knows: one per effect a
-    /// part can have, `1 << `[`Effect::code`].
-    pub const ALL_BITS: u32 = (1 << 13) - 1;
+    /// part can have, `1 << `[`Effect::code`]. Bits 13 and 14 are the codes
+    /// of the master bus's own effects, which no part has.
+    pub const ALL_BITS: u32 = ((1 << 13) - 1) | (0xFF << 15);
 
     /// The chain as bits, as the WebAssembly exports take it: bit
     /// [`Effect::code`] for each stage.
     pub const fn bits(self) -> u32 {
+        // In the order of the effects' codes; 13 and 14 are never set.
         let flags = [
             self.lowpass,
             self.reverb,
@@ -363,6 +406,16 @@ impl Chain {
             self.tremolo,
             self.autopan,
             self.delay,
+            false,
+            false,
+            self.formant,
+            self.tape,
+            self.ringmod,
+            self.freqshift,
+            self.transient,
+            self.multiband,
+            self.widener,
+            self.granular,
         ];
         let mut bits = 0;
         let mut code = 0;
@@ -384,6 +437,8 @@ impl Chain {
     /// assert_eq!(Chain::from_bits(0), Some(Chain::NONE));
     /// assert_eq!(Chain::from_bits(1 << 12), Some(Chain::NONE.with(Effect::Delay)));
     /// assert_eq!(Chain::from_bits(1 << 13), None);
+    /// assert_eq!(Chain::from_bits(1 << 22), Some(Chain::NONE.with(Effect::Granular)));
+    /// assert_eq!(Chain::from_bits(1 << 23), None);
     /// ```
     pub const fn from_bits(bits: u32) -> Option<Self> {
         const fn has(bits: u32, code: u32) -> bool {
@@ -406,6 +461,14 @@ impl Chain {
             tremolo: has(bits, 10),
             autopan: has(bits, 11),
             delay: has(bits, 12),
+            formant: has(bits, 15),
+            tape: has(bits, 16),
+            ringmod: has(bits, 17),
+            freqshift: has(bits, 18),
+            transient: has(bits, 19),
+            multiband: has(bits, 20),
+            widener: has(bits, 21),
+            granular: has(bits, 22),
         })
     }
 
@@ -508,6 +571,8 @@ pub enum EngineError {
     /// The part has been given more instruments than it has taken yet;
     /// render, and try again.
     LoaderFull(u16),
+    /// The part plays drums, whose keys are not pitches to tune.
+    NotTunable(u16),
 }
 
 impl fmt::Display for EngineError {
@@ -517,6 +582,7 @@ impl fmt::Display for EngineError {
             Self::TooManyParts { max } => write!(f, "the engine already has {max} parts"),
             Self::NoSuchPart(part) => write!(f, "there is no part {part}"),
             Self::NotASampler(part) => write!(f, "part {part} is not a sampler"),
+            Self::NotTunable(part) => write!(f, "part {part} plays drums, which have no tuning"),
             Self::LoaderFull(part) => {
                 write!(
                     f,
@@ -636,6 +702,10 @@ struct Part {
     chain: ChainDsp,
     /// What the part puts into the master bus, for an editor to draw.
     meter: Meter,
+    /// The tuning of the part's keys, which the part keeps through a change
+    /// of instrument. It is the default until [`Engine::set_tuning`] says
+    /// otherwise, and reaches an instrument only if its keys are pitches.
+    tuning: Tuning,
 }
 
 impl Part {
@@ -650,6 +720,20 @@ impl Part {
             instrument,
             chain,
             meter: Meter::new(spec.sample_rate, frame),
+            tuning: Tuning::default(),
+        }
+    }
+
+    /// Gives the instrument the part's tuning, if its keys are pitches.
+    /// Real-time safe: the tuning is copied.
+    fn apply_tuning(&mut self) {
+        match &mut self.instrument {
+            Instrument::Synth(synth) => synth.set_tuning(&self.tuning),
+            Instrument::Drums(_) => {}
+            Instrument::Sampled(sampled) => sampled.set_tuning(&self.tuning),
+            Instrument::Voiced(voiced) => {
+                voiced.set_tuning(&self.tuning);
+            }
         }
     }
 
@@ -659,6 +743,7 @@ impl Part {
     fn set_instrument(&mut self, kind: InstrumentKind, spec: &ProcessSpec) {
         self.params.instrument = InstrumentParams::new(kind);
         self.instrument = Instrument::new(&self.params.instrument, spec);
+        self.apply_tuning();
     }
 
     fn kind(&self) -> InstrumentKind {
@@ -703,6 +788,21 @@ impl Part {
     fn apply(&mut self, event: Event) -> bool {
         if let Event::Param { param, value, .. } = event {
             return self.set_param(param, value);
+        }
+        if let Event::Controller {
+            channel,
+            controller,
+            value,
+            ..
+        } = event
+        {
+            return match &mut self.instrument {
+                Instrument::Sampled(sampled) => {
+                    sampled.controller(channel, controller, value);
+                    true
+                }
+                _ => false,
+            };
         }
         match (&mut self.instrument, event) {
             (
@@ -777,7 +877,7 @@ impl Part {
             (Instrument::Voiced(voiced), Event::Cancel { .. }) => {
                 voiced.fade_out(CANCEL_FADE_SECONDS);
             }
-            (_, Event::Param { .. }) => {}
+            (_, Event::Param { .. } | Event::Controller { .. }) => {}
         }
         true
     }
@@ -1057,6 +1157,63 @@ impl Engine {
         } else {
             self.frame
         }
+    }
+
+    /// Makes part `part` play in `tuning` from now on: the notes that start
+    /// from the next frame rendered take their keys' pitches from it, the
+    /// notes sounding keep theirs, and a key it leaves unmapped
+    /// ([`Tuning::is_mapped`]) does not sound. A part keeps its tuning when
+    /// it is given another instrument ([`set_instrument`](Self::set_instrument)),
+    /// and starts at 12-tone equal temperament with A4 at 440 Hz when it is
+    /// made ([`create_part`](Self::create_part)). Every instrument takes its
+    /// pitches from the tuning (`tests/tuning.rs` plays each in 19-tone equal
+    /// temperament and measures them) but the drums, whose keys are drums;
+    /// the SFZ instruments move the pitch of a sample by the difference
+    /// between the key's pitch in the tuning and its own number, and their
+    /// regions, the filter's key tracking and the choice of the key stay
+    /// those of the key number. Real-time safe: the tuning is copied.
+    ///
+    /// ```
+    /// use manguebyte_web::{Engine, EngineConfig, InstrumentKind};
+    /// use manguebyte_web::manguebyte_dsp::tuning::{Scale, TuningSettings};
+    ///
+    /// let mut engine = Engine::new(EngineConfig::new(48_000.0)).unwrap();
+    /// engine.create_part(0, InstrumentKind::Synth).unwrap();
+    /// let nineteen = TuningSettings { scale: Scale::equal(19), ..TuningSettings::default() }
+    ///     .build()
+    ///     .unwrap();
+    /// engine.set_tuning(0, &nineteen).unwrap();
+    /// // A 19-tone octave is 19 keys above its reference: A4 is key 69.
+    /// assert!((engine.key_frequency(0, 69 + 19).unwrap() - 880.0).abs() < 1e-9);
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::NoSuchPart`] if there is no such part, and
+    /// [`EngineError::NotTunable`] if it plays drums.
+    pub fn set_tuning(&mut self, part: u16, tuning: &Tuning) -> Result<(), EngineError> {
+        let index = self.index_of(part)?;
+        let target = &mut self.parts[index];
+        if !target.kind().is_tunable() {
+            return Err(EngineError::NotTunable(part));
+        }
+        target.tuning.clone_from(tuning);
+        target.apply_tuning();
+        Ok(())
+    }
+
+    /// The tuning of part `part`, or `None` if there is no such part.
+    pub fn part_tuning(&self, part: u16) -> Option<&Tuning> {
+        self.part(part).map(|part| &part.tuning)
+    }
+
+    /// The frequency, in hertz, key `key` of part `part` sounds in the
+    /// part's tuning, or `None` if there is no such part. For an editor to
+    /// show; the pitch a sampler plays is the tuning's applied to the
+    /// sample's own.
+    pub fn key_frequency(&self, part: u16, key: u8) -> Option<f64> {
+        self.part_tuning(part)
+            .map(|tuning| tuning.key_frequency(key))
     }
 
     /// Removes a part. Its sound stops at once.
@@ -1512,6 +1669,17 @@ impl Engine {
     pub fn effect_running(&self, part: u16, effect: Effect) -> Option<bool> {
         self.part(part)
             .map(|part| part.chain.effect_running(effect))
+    }
+
+    /// How many frames late the effects of a part put its sound out, beyond
+    /// what the engine compensates: the delay of the tape
+    /// (`tape.on`), its oversampling and the centre of its wow, while it is
+    /// switched on or fading (411 frames at 48 kHz), and 0 otherwise. The
+    /// other parts are not delayed to match, so a note on a part with the
+    /// tape in is heard that many frames after its frame. `None` if there is
+    /// no such part.
+    pub fn part_latency_frames(&self, part: u16) -> Option<usize> {
+        self.part(part).map(|part| part.chain.latency_frames())
     }
 
     /// Whether the master bus's shared reverb is asleep: nothing has been

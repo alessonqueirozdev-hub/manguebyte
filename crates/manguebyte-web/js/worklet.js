@@ -27,7 +27,7 @@
 // message, and again if the browser ever skips calling process().
 //
 // Messages from the main thread (each with an `id`, answered by a `reply`
-// carrying the same id): createPart, removePart, setChain, paramsJson,
+// carrying the same id): createPart, removePart, setChain, setTuning, keyFrequency, partLatency, paramsJson,
 // drumMapJson, paramValue, activeVoices, stats, latency, partChain,
 // masterParamsJson, masterParamValue, effectCurve, effectRunning,
 // limiterReduction, partScope, partLevels; also `records` (an ArrayBuffer
@@ -105,6 +105,8 @@ const REPLACED = -102;
 const ALL_FRAMES = 0xffffffff;
 /** The module predates the effects (`ffi::status::NO_SUCH_EFFECT`). */
 const NO_EFFECTS = -14;
+/** The tuning is not valid, or the module cannot tune parts (`ffi::status::BAD_TUNING`). */
+const BAD_TUNING = -15;
 /** The module predates setting a part's instrument (`ffi::status::BAD_INSTRUMENT`). */
 const BAD_INSTRUMENT = -3;
 /** The module predates the parts' scopes and levels. */
@@ -180,7 +182,8 @@ export class ManguebyteProcessor extends AudioWorkletProcessor {
     }
     this.port.onmessage = (event) => this.receive(event.data);
     const scopes = this.hasScopes ? (this.scopes ? 'shared' : 'message') : null;
-    this.port.postMessage({ type: 'ready', mode: this.ring ? 'shared' : 'message', scopes });
+    const revision = typeof this.exports.mb_abi_revision === 'function' ? this.exports.mb_abi_revision() : 0;
+    this.port.postMessage({ type: 'ready', mode: this.ring ? 'shared' : 'message', scopes, revision });
   }
 
   /** Copies what part `part` rendered since the last copy into its slot; `fresh` gives it the slot first. */
@@ -479,6 +482,31 @@ export class ManguebyteProcessor extends AudioWorkletProcessor {
         break;
       case 'setChain':
         result = x.mb_set_chain(engine, message.part, message.chain);
+        break;
+      // A tuning, whose bytes wait in the input area; an old module has no
+      // export, and refuses as for a tuning it cannot make.
+      case 'setTuning': {
+        if (typeof x.mb_set_tuning !== 'function') {
+          result = { status: BAD_TUNING, error: null };
+          break;
+        }
+        const status = this.input(message.bytes)
+          ? x.mb_set_tuning(engine, message.part, message.bytes.byteLength)
+          : BAD_INPUT;
+        result = { status, error: status === BAD_TUNING ? this.textBuffer() : null };
+        break;
+      }
+      case 'keyFrequency':
+        result = typeof x.mb_key_frequency === 'function' ? x.mb_key_frequency(engine, message.part, message.key) : NaN;
+        break;
+      case 'partLatency':
+        // A module without the export has no tape, but a part that is not
+        // there has no latency to say: -6, `ffi::status::NO_SUCH_PART`.
+        if (typeof x.mb_part_latency_frames === 'function') {
+          result = x.mb_part_latency_frames(engine, message.part);
+        } else {
+          result = typeof x.mb_part_chain === 'function' && x.mb_part_chain(engine, message.part) < 0 ? -6 : 0;
+        }
         break;
       case 'paramsJson':
         result = this.text(x.mb_params_json(engine, message.part));

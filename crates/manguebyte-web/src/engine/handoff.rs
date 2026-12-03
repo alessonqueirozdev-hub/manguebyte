@@ -421,6 +421,7 @@ impl Engine {
         let old_kind = target.kind();
         core::mem::swap(params, &mut target.params.instrument);
         core::mem::swap(instrument, &mut target.instrument);
+        target.apply_tuning();
         slot.kind = old_kind;
         Ok(())
     }

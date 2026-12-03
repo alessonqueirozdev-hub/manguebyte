@@ -11,8 +11,9 @@ Documentation: <https://docs.rs/manguebyte-gui>
 ## What is in it
 
 - `Editor`: an editor spec a plugin returns from `Plugin::editor`; the
-  CLAP and VST 3 wrappers open it in the host's window, and a test can
-  open it headless (feature `headless`).
+  CLAP and VST 3 wrappers open it in the host's window (Win32 on Windows,
+  X11 on Linux, where it runs from the host's loop), and a test can open
+  it headless (feature `headless`).
 - Application windows: `Editor::open_in_app` and `open_app_window` show
   an interface in a window of a `manguebyte_window::App`, for a standalone
   program or a plugin run as one, with close requests the application
@@ -32,8 +33,8 @@ Documentation: <https://docs.rs/manguebyte-gui>
   change (ADR 0022). Off by default, since it brings the system's audio
   and MIDI libraries.
 - Frames run from one window timer, about 60 a second; a frame where
-  nothing changed presents nothing, and motion follows the system's
-  setting in real windows (ADR 0011).
+  nothing changed presents nothing, and on Windows motion follows the
+  system's setting in real windows (ADR 0011).
 
 `examples/app_window.rs` lists the files dropped on it and has buttons for
 the open, folder and save dialogs:

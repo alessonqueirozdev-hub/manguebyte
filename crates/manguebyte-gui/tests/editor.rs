@@ -372,15 +372,26 @@ fn an_editor_without_a_headless_hook_opens_in_the_systems_window() {
     let spec = Editor::new(HostSize::new(100, 50), || label("Plain"));
     assert_eq!(spec.supports(WindowApi::Win32), cfg!(windows));
     assert!(!spec.supports(WindowApi::Cocoa));
-    assert!(!spec.supports(WindowApi::X11));
-    for parent in [
-        ParentWindow::cocoa(0x40).expect("not null"),
-        ParentWindow::x11(7).expect("not null"),
+    assert_eq!(spec.supports(WindowApi::X11), cfg!(target_os = "linux"));
+    let cocoa = ParentWindow::cocoa(0x40).expect("not null");
+    // No server has a window with this id: the three highest bits of an id
+    // are kept clear by the protocol.
+    let x11 = ParentWindow::x11(0xE000_0007).expect("not null");
+    // Under X11 the window runs from the host's loop, which this host does
+    // not offer: it is refused for that, before any server is asked.
+    let for_x11 = if cfg!(target_os = "linux") {
+        EditorError::NoHostLoop
+    } else {
+        EditorError::Unsupported(WindowApi::X11)
+    };
+    for (parent, expected) in [
+        (cocoa, EditorError::Unsupported(WindowApi::Cocoa)),
+        (x11, for_x11),
     ] {
         let host = Rc::new(RecordingEditorHost::new());
         let (context, link) = EditorContext::attach(host.clone());
         let refused = spec.open(parent, None, context).map(|_| ());
-        assert_eq!(refused, Err(EditorError::Unsupported(parent.api())));
+        assert_eq!(refused, Err(expected));
         assert_eq!(host.take_calls(), []);
         drop(link);
     }

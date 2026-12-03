@@ -233,6 +233,65 @@ fn another_version_is_refused_in_the_hello() {
     assert_eq!(status, status::NOT_READY);
 }
 
+/// A tuning goes to a part that can have one, and the plugin says what is
+/// wrong when it cannot be made; the revision of the interface is asked
+/// for with a query.
+#[test]
+#[cfg_attr(miri, ignore = "sockets")]
+fn tunings_are_checked_and_the_revision_is_told() {
+    use manguebyte_web::tune::{Reference, TuningSpec};
+    let mut harness = harness();
+    let mut client = connect(&mut harness);
+    let nineteen = TuningSpec::Equal {
+        divisions: 19,
+        period_cents: 1_200.0,
+    }
+    .encode(Reference::default());
+    assert_eq!(
+        client
+            .create_part(0, InstrumentKind::Synth, Chain::NONE)
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        client
+            .create_part(1, InstrumentKind::Drums, Chain::NONE)
+            .unwrap(),
+        0
+    );
+    assert_eq!(client.set_tuning(0, &nineteen).unwrap(), (0, Vec::new()));
+    assert_eq!(
+        client.set_tuning(1, &nineteen).unwrap().0,
+        ffi::status::NOT_TUNABLE
+    );
+    assert_eq!(
+        client.set_tuning(5, &nineteen).unwrap().0,
+        ffi::status::NO_SUCH_PART
+    );
+    let (code, text) = client.set_tuning(0, &[7; 40]).unwrap();
+    assert_eq!(code, ffi::status::BAD_TUNING);
+    assert_eq!(text, b"7 is not a kind of tuning");
+    assert_eq!(
+        client.set_tuning(0, &[]).unwrap().0,
+        ffi::status::BAD_TUNING
+    );
+    // A message that is not even a part and its padding.
+    assert_eq!(
+        client.request(page::SET_TUNING, &[1]).unwrap().0,
+        status::BAD_MESSAGE
+    );
+    // The revision: a `u32`.
+    let (code, body) = client.query(query::REVISION, 0).unwrap();
+    assert_eq!(code, status::OK);
+    assert_eq!(body, ffi::ABI_REVISION.to_le_bytes());
+    // The newer effects are chain bits like the others.
+    assert_eq!(client.set_chain(0, Chain::ALL).unwrap(), 0);
+    assert_eq!(
+        client.query(query::PART_CHAIN, 0).unwrap().0,
+        Chain::ALL.bits() as i32
+    );
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "sockets")]
 fn control_calls_answer_as_the_engine_would() {

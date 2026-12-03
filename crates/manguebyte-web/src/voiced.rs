@@ -32,7 +32,7 @@ use manguebyte_dsp::instruments::{
     PercussionDecay, PercussionHarmonic, PluckedString, PolySynthVoice, RotaryParams,
     RotarySpeaker, RotarySpeed, StringParams, WindVoice,
 };
-use manguebyte_dsp::{ProcessSpec, Processor, Synth, Voice};
+use manguebyte_dsp::{ProcessSpec, Processor, Synth, Tuning, Voice};
 use manguebyte_midi::MidiMessage;
 use manguebyte_params::{Param, ParamId, ParamSmoother};
 
@@ -437,6 +437,14 @@ impl<V: Voice<f32>> Generations<V> {
             sample_rate: spec.sample_rate,
             level_db: 0.0,
             trim: Trim::new(1.0, spec.sample_rate),
+        }
+    }
+
+    /// Gives both synths a tuning: the notes that start from now on take
+    /// their keys' pitches from it. Real-time safe.
+    fn set_tuning(&mut self, tuning: &Tuning) {
+        for synth in &mut self.synths {
+            synth.set_tuning(tuning);
         }
     }
 
@@ -1173,6 +1181,23 @@ impl Voiced {
             },
             voiced => with_gens!(voiced, gens => gens.note_on(note, velocity, accent)),
         }
+    }
+
+    /// Plays from now on in `tuning`, if the part's keys are pitches: the
+    /// notes that start from now on take theirs from it, and a key it leaves
+    /// unmapped does not sound; the notes sounding keep theirs. Real-time
+    /// safe. `false`, and nothing changed, for the drum parts, whose keys
+    /// are drums.
+    pub(crate) fn set_tuning(&mut self, tuning: &Tuning) -> bool {
+        match self {
+            Self::AnalogKit(_) | Self::DrumKit(_) => return false,
+            Self::Poly(poly) => {
+                poly.poly.set_tuning(tuning);
+                poly.mono.set_tuning(tuning);
+            }
+            voiced => with_gens!(voiced, gens => gens.set_tuning(tuning)),
+        }
+        true
     }
 
     /// Releases a note. Drums are one-shots: a note off changes nothing.

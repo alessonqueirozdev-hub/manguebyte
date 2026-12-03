@@ -680,3 +680,77 @@ fn the_webassembly_exports_never_allocate_while_rendering() {
         ffi::mb_engine_free(engine);
     }
 }
+
+/// A tuning, set on a part that sounds, and a controller, set on a sampler,
+/// copy numbers and nothing else: the control call that makes the tuning
+/// (`tune::decode`) allocates, and the engine's `set_tuning`, the swap of an
+/// instrument that keeps it, and the controller records do not.
+#[test]
+fn setting_a_tuning_and_a_controller_never_allocates() {
+    use manguebyte_dsp::tuning::{Scale, TuningSettings};
+    use manguebyte_web::DetachedInstrument;
+
+    let mut engine = Engine::new(EngineConfig::new(48_000.0)).unwrap();
+    let kinds = [
+        InstrumentKind::Synth,
+        InstrumentKind::Plucked,
+        InstrumentKind::Organ,
+        InstrumentKind::Poly,
+        InstrumentKind::Choir,
+        InstrumentKind::Sampler,
+    ];
+    for (part, kind) in kinds.into_iter().enumerate() {
+        engine
+            .create_part_with(part as u16, kind, Chain::NONE)
+            .unwrap();
+    }
+    let sfz = "<control> set_hdcc300=1
+        <region> sample=*sine cutoff=900 cutoff_oncc74=2400 amplitude=0 amplitude_oncc300=100";
+    common::load_sfz_unmeasured(&mut engine, 5, sfz, &[]);
+    let tunings: Vec<_> = [12, 19, 31]
+        .into_iter()
+        .map(|divisions| {
+            TuningSettings {
+                scale: Scale::equal(divisions),
+                ..TuningSettings::default()
+            }
+            .build()
+            .unwrap()
+        })
+        .collect();
+    let mut slot =
+        DetachedInstrument::new(&EngineConfig::new(48_000.0), InstrumentKind::Fm).unwrap();
+    let mut records = Vec::new();
+    for part in 0..6u16 {
+        for step in 0..8u64 {
+            records.push(EventRecord::note_on(
+                step * 700,
+                part,
+                50 + step as u8 * 2,
+                0.8,
+            ));
+        }
+    }
+    for step in 0..40u64 {
+        records.push(EventRecord::controller(
+            step * 130,
+            5,
+            [300u16, 74, 64, 123, 121, 120, 511][step as usize % 7],
+            (step % 5) as f64 / 4.0,
+        ));
+    }
+    for &record in &records {
+        engine.push(record);
+    }
+    let calls = heap_calls(|| {
+        for round in 0..9 {
+            for part in 0..6u16 {
+                engine.set_tuning(part, &tunings[round % 3]).unwrap();
+            }
+            engine.swap_instrument(1, &mut slot).unwrap();
+            engine.render(333);
+        }
+    });
+    assert_eq!(calls, 0, "setting a tuning touched the heap {calls} times");
+    assert!(engine.stats().applied > 40, "{:?}", engine.stats());
+}

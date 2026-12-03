@@ -141,9 +141,9 @@ of a run no budget touched.
   window manager, in the `Window probe (X11)` job; what the test plays (the
   window manager, other programs' clipboard and drags) has not been tried
   with real ones.
-- The plugin wrappers and `manguebyte-gui` do not open editors in hosts on
-  Linux yet (part 3), and child windows have no clipboard, drops or file
-  dialogs ([TECH_DEBT](docs/TECH_DEBT.md) items 124, 127 and 128).
+- On Linux child windows, the ones plugin editors are in, have no
+  clipboard, drops or file dialogs ([TECH_DEBT](docs/TECH_DEBT.md) items 124,
+  127 and 128).
 - File dialogs on Linux
   ([ADR 0030](docs/adr/0030-file-dialogs-on-linux.md), ADR 0028 part 6):
   `open_files`, `pick_folder` and `save_file` of an application window ask
@@ -168,6 +168,41 @@ of a run no budget touched.
   real desktop's dialog.
 - `WindowError` has three new variants, `NoHostLoop`, `Unavailable` and
   `DialogService`.
+
+### Plugin editors in hosts on Linux
+
+- The editors of plugins made with the framework open inside a host's X11
+  window, in CLAP (`gui` with `CLAP_WINDOW_API_X11`) and in VST 3
+  (`IPlugView` with `kPlatformTypeX11EmbedWindowID`), as they do inside a
+  Win32 window on Windows ([ADR 0028](docs/adr/0028-macos-and-x11-windows.md),
+  part 3, Linux half). `manguebyte_gui::Editor` now supports `WindowApi::X11`
+  on Linux and opens its window with `Window::open_with_context`, so the
+  editor runs from the host's loop (CLAP `timer-support` and
+  `posix-fd-support`, VST 3 `IRunLoop` queried from the `IPlugFrame`) and
+  never from a thread of its own. Nothing was needed in the two wrappers
+  themselves: they already offered the loop to the editor contract.
+- An editor refuses a host that gives it no loop: `set_parent` (CLAP) and
+  `attached` (VST 3) answer failure, with nothing left registered, where the
+  host offers neither timers nor descriptors, and also where it offers
+  descriptors but no timers, since frames could not run (`EditorError::NoHostLoop`
+  and `EditorError::Platform`).
+- `manguebyte-host` opens hosted CLAP and VST 3 editors in X11 windows. It
+  already kept the editor's timers (`pump`, `next_editor_timer`) and listed its
+  descriptors (`editor_fds`, `editor_fd_ready`) for the application's loop;
+  that is now tested through a real plugin.
+- Tested on every pull request under `Xvfb`, in the `Window probe (X11)`
+  job: the example plugins' libraries, hosted through CLAP and through VST 3,
+  open their editors in a window of the test's, whose pixels read back from
+  the server are, for Mangue Duck, exactly what the same editor draws without
+  a window; a drag injected with XTEST reaches the host as a gesture and the
+  hosted processor (Mangue Pluck's audio half reports it, Mangue Duck ducks by
+  the new depth); an editor opens at a new scale, closes and opens twenty
+  times leaving no window, descriptor or timer; the editor of a dropped plugin
+  and of a parent window destroyed under it go cleanly; and two plugin
+  binaries in one process draw and edit on their own. **Not tried:** no
+  third-party host (no DAW was available), no window manager, no XEmbed, and
+  no desktop's X server or XWayland; see [TECH_DEBT](docs/TECH_DEBT.md) items
+  95 and 124.
 
 ### Devices
 
@@ -200,6 +235,67 @@ of a run no budget touched.
   input being handed silence marked as a discontinuity; a stream stops after
   about a second of them, or when its callback panics
   (`Error::CallbackPanicked`), and says so.
+
+### Browser engine (`manguebyte-web`)
+
+- Eight more effects in a part's chain, codes 15 to 22 (chain bits 15 to 22):
+  the formant filter (`formant.*`), the tape with wow and flutter
+  (`tape.*`), the ring modulator (`ringmod.*`), the frequency shifter
+  (`freqshift.*`), the transient shaper (`transient.*`), the three-band
+  compressor (`multiband.*`), the stereo widener with bass mono
+  (`widener.*`) and the granular delay (`granular.*`), the processors of
+  `manguebyte-dsp` of those names, each with its parameters, its curve for an
+  editor (three new kinds: `frequency_map`, `gain_envelope`, `width_curve`)
+  and its place in the chain's order. Measured through the engine
+  (`tests/effects_added.rs`): the ring modulator's sum and difference
+  tones, the frequency shifter's one sideband, the transient shaper's
+  gains, the compressor's band, the widener's mid and side, the tape's
+  harmonics and delay, the formant filter's response against its curve,
+  and the output in every quantum with the settings moving. The tape delays its part (411 frames at 48 kHz,
+  `Engine::part_latency_frames`, `partLatency`), and the others are not
+  delayed to match. The auto-pan, bitcrusher and tremolo were already
+  parts of the chain and stay the engine's own. There is no vocoder stage:
+  a chain has one signal. `Chain` has eight more fields and `Effect::ALL`
+  eight more entries, a change for Rust code that spells out every field.
+- **A change of behaviour:** `'all'` for a part's chain (`CHAIN.all`,
+  `Chain::ALL`) now includes the eight new stages, so its number is
+  different (bits 15 to 22 are set too) and a part made with it allocates
+  their memory, the granular delay's and the tape's lines most of all. They
+  start switched off and change nothing until switched on; `CHAIN.all_0_2`
+  is the thirteen it was.
+- A part plays in a tuning: `Engine::set_tuning`, `tune::decode`, the export
+  `mb_set_tuning` and `engine.setTuning(part, tuning)` in JavaScript, for
+  equal divisions of any period, the named temperaments, Scala `.scl` and
+  `.kbm` text and MTS messages, on the synth, every instrument of
+  `manguebyte-dsp` but the drums and the samplers; measured on each kind
+  (`tests/tuning.rs`). A session that sets none renders as it did.
+- Controllers for sampler parts: record kind 7
+  (`EventRecord::controller`, `engine.setController`) sets controller 0 to
+  511 to a value from 0 to 1, which the SFZ instrument's `<opcode>_onccN`
+  modulations and region filters read, and does what MIDI says for the
+  pedal and the channel mode messages (`tests/controllers.rs`).
+- The interface is still version 2 and has a revision, 1
+  (`ffi::ABI_REVISION`, `mb_abi_revision`, `engine.revision`, the bridge's
+  query 7): an older engine refuses the new chain bits and ignores the new
+  record kind, and `js/bridge.js` falls back to the thirteen effects of
+  0.2.0 for `'all'`. The sessions of 0.2.0 render the same bits
+  (`tests/compat.rs`, on x86-64 Linux).
+- The Aratu Bridge plugin carries all three: message 0x14 sets a tuning
+  and query 7 gives the revision (`docs/ARATU_BRIDGE.md`); controller
+  records and the new chain bits needed nothing new, and
+  `plugins/aratu-bridge/tests/same_bits.rs` plays them all over a socket
+  and compares them, bit for bit, with the engine.
+
+### Fixed
+
+- A NaN delay time no longer reaches a delay line's buffer index
+  arithmetic (issue [#23](https://github.com/alessonqueirozdev-hub/manguebyte/issues/23),
+  TECH_DEBT 29). `DelayLine::read` and the `Delay` setters clamped with
+  `f64::clamp`, which passes a NaN through; they now use the same rule as
+  `read_nearest` and `read_cubic`. A NaN delay reads the most recent
+  sample, `Delay::set_time` takes a NaN as the shortest time,
+  `set_feedback` as no feedback and `set_mix` as all dry, so a NaN from a
+  modulator or a host parameter can no longer make every later output NaN.
 
 ## [0.2.0] - 2026-11-12
 
