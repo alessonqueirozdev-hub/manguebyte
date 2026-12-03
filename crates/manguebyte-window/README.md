@@ -36,14 +36,17 @@ Documentation: <https://docs.rs/manguebyte-window>
   "Animation effects" setting), which the interface follows (ADR 0011).
 
 Backends: Win32 (ADR 0007 and ADR 0010 say what it does and does not do
-to a process), X11 on Linux, and headless. The X11 backend (ADR 0028,
-parts 1 and 4) speaks to the server in pure Rust (neither libX11 nor
-libxcb). Its child windows, for editors in a host's window, run on the
-host's loop and have no clipboard or drops yet, and the plugin formats do
-not open editors with them yet. Its application windows run on `App::run`
-and have the clipboard, drops, file dialogs and an icon the program gives
-them (`Window::set_icon`).
-macOS is not built yet.
+to a process), child windows on macOS, X11 on Linux, and headless. The
+macOS backend (ADR 0028, part 2) puts an `NSView` inside a host's view,
+driven by the host's loop; it has no application windows, clipboard, file
+dialogs or drops yet, and the `macos` module's documentation says what it
+does. The X11 backend (parts 1 and 4) speaks to the server in pure Rust
+(neither libX11 nor libxcb). Its child windows, for editors in a host's
+window, run on the host's loop and have no clipboard, drops or file dialogs.
+Its application windows run on `App::run` and have the clipboard, drops,
+file dialogs through the desktop portal (ADR 0030) and an icon the program
+gives them (`Window::set_icon`). The plugin formats do not open editors with
+either child backend yet.
 
 ## Licence
 
