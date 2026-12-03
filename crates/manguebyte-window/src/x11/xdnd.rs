@@ -452,6 +452,53 @@ impl X11Platform {
         self.forget(drag);
     }
 
+    /// The window is being disabled for a file dialog: a drag over it ends
+    /// as if it had left, refused. The handler hears it leave if it heard it
+    /// come; a source that dropped is told nothing was taken, one still
+    /// dragging that the window takes nothing, and neither is listened to
+    /// any more, so no answer to a request for its data reaches the
+    /// handler while the dialog is open.
+    pub(super) fn cancel_drag(&self, inner: &Inner, top: &TopLevel) {
+        let Some(mut drag) = self.take_drag(top, |_| true) else {
+            return;
+        };
+        drag.taken = false;
+        if !drag.dropped {
+            self.send_status(top, &drag);
+        }
+        self.drag_left(inner, top, drag);
+    }
+
+    /// A drag from `source` that has come over the window, been told to the
+    /// handler if `told`, and been dropped if `dropped`, as a test sets one
+    /// up without a program to drag from.
+    #[cfg(test)]
+    pub(super) fn fake_drag(&self, top: &TopLevel, source: u32, told: bool, dropped: bool) {
+        let window = self.id().expect("open");
+        *top.drag.borrow_mut() = Some(Drag {
+            source,
+            window,
+            wanted: VecDeque::new(),
+            asking: None,
+            asked_at: 0,
+            data: DragData::files(["/tmp/dragged.wav"]),
+            asked: true,
+            told,
+            at: PhysicalPoint::new(1, 1),
+            modifiers: Modifiers::NONE,
+            link: false,
+            owes_status: false,
+            dropped,
+            taken: told,
+        });
+    }
+
+    /// Whether a drag is over the window, for tests.
+    #[cfg(test)]
+    pub(super) fn has_drag(&self, top: &TopLevel) -> bool {
+        top.drag.borrow().is_some()
+    }
+
     /// The window `gone` was destroyed: if it is the drag's source, the
     /// drag is over.
     pub(super) fn drag_source_gone(&self, inner: &Inner, top: &TopLevel, gone: u32) {

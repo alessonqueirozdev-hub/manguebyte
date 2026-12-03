@@ -1340,7 +1340,7 @@ fn scenario(
     };
     let window = Rc::new(
         app.open_window(
-            AppWindowOptions::new("Dialog", Size::new(120.0, 80.0)),
+            AppWindowOptions::new("Dialog", Size::new(120.0, 80.0)).with_file_drops(),
             handler,
         )
         .expect("a window"),
@@ -1602,4 +1602,89 @@ fn the_window_takes_no_pointer_input_while_a_dialog_is_open() {
     // after it was.
     assert_eq!(downs, 1, "{:#?}", outcome.shared.events.borrow());
     assert_eq!(outcome.end, Ok(RunEnd::LastWindowClosed));
+}
+
+#[test]
+#[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
+fn a_drag_over_the_window_ends_when_a_dialog_opens() {
+    let Some(bus) = daemon(false) else { return };
+    let thread = portal(&bus.address, |portal| {
+        let (call, handle) = portal.open(4);
+        std::thread::sleep(Duration::from_millis(200));
+        portal.respond(&call, &handle, 1, &[]);
+    });
+    // The program the drag comes from: a window of another connection,
+    // which hears what the window tells it.
+    let source = RustConnection::connect(None).expect("an X server").0;
+    let source_window = source.generate_id().expect("an id");
+    let root = source.setup().roots[0].root;
+    source
+        .create_window(
+            0,
+            source_window,
+            root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            x11rb::protocol::xproto::WindowClass::INPUT_ONLY,
+            0,
+            &x11rb::protocol::xproto::CreateWindowAux::new(),
+        )
+        .expect("a window");
+    source.flush().expect("sent");
+    let finished = source
+        .intern_atom(false, b"XdndFinished")
+        .expect("asked")
+        .reply()
+        .expect("an atom")
+        .atom;
+    let still_there = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&still_there);
+    let outcome = scenario(
+        &bus,
+        move |cx| {
+            // A drag was dropped and its data is still on its way when the
+            // dialog opens.
+            let inner = cx.shared_inner();
+            let crate::window::Platform::X11(platform) = &inner.platform else {
+                panic!("an X11 window");
+            };
+            let top = platform.top.as_ref().expect("an application window");
+            platform.fake_drag(top, source_window, false, true);
+            let chosen = cx.open_files(&FileDialog::new());
+            seen.set(Some(platform.has_drag(top)));
+            chosen
+        },
+        false,
+        |_, _, _| {},
+    );
+    thread.join().expect("the portal's script");
+    assert_eq!(*outcome.shared.result.borrow(), Some(Ok(None)));
+    // The drag is gone, and nothing of it reached the handler.
+    assert_eq!(still_there.get(), Some(false));
+    assert!(
+        !outcome.shared.events.borrow().iter().any(|event| matches!(
+            event,
+            Event::DragEnter(_) | Event::DragOver(_) | Event::Drop(_) | Event::DragLeave
+        )),
+        "{:#?}",
+        outcome.shared.events.borrow()
+    );
+    // The source that dropped is told that nothing was taken.
+    let end = Instant::now() + LIMIT;
+    let answer = loop {
+        if let Some(x11rb::protocol::Event::ClientMessage(message)) =
+            source.poll_for_event().expect("the server")
+        {
+            if message.type_ == finished {
+                break message.data.as_data32();
+            }
+        }
+        assert!(Instant::now() < end, "the source heard nothing");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(answer[1] & 1, 0, "refused");
+    assert_eq!(answer[2], 0, "no action");
 }

@@ -607,6 +607,11 @@ impl<'a> Modal<'a> {
         if inner.holds_pointer() {
             inner.input(RawInput::CaptureLost);
         }
+        // A drag over the window ends too: its data, coming while the
+        // dialog is open, would otherwise reach the handler.
+        if let Some(top) = &platform.top {
+            platform.cancel_drag(inner, top);
+        }
         let _ = x11rb::connection::Connection::flush(&platform.connection);
         Modal { platform }
     }

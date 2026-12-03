@@ -1849,6 +1849,12 @@ impl Window {
         Window { inner }
     }
 
+    /// The window's shared state, for the crate's own tests.
+    #[cfg(test)]
+    pub(crate) fn shared(&self) -> &Rc<Inner> {
+        &self.inner
+    }
+
     /// The window as its handler sees it.
     pub fn cx(&self) -> WindowCx<'_> {
         WindowCx { inner: &self.inner }
@@ -1922,6 +1928,12 @@ pub struct WindowCx<'a> {
 
 impl WindowCx<'_> {
     fn inner(&self) -> &Inner {
+        self.inner
+    }
+
+    /// The window's shared state, for the crate's own tests.
+    #[cfg(test)]
+    pub(crate) fn shared_inner(&self) -> &Inner {
         self.inner
     }
 

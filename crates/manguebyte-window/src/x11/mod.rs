@@ -121,7 +121,8 @@
 //! The call runs the application's loop until the person answers: the
 //! other windows, the clipboard and the application's timers go on, and the
 //! window takes no pointer or key input, close request or drag meanwhile
-//! (what it held, a drag or keys, ends when the dialog opens). Escape and
+//! (what it held ends when the dialog opens: a drag of the pointer, held
+//! keys, and files or text being dragged over it, which are refused). Escape and
 //! closing the dialog are a cancel. If the window is closed, or the
 //! application asked to quit, the dialog is closed with them and the call
 //! returns `None`. A child window cannot wait without stopping its host's
