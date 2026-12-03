@@ -1925,8 +1925,8 @@ impl WindowCx<'_> {
         self.inner
     }
 
-    /// The window's shared state, for the crate's own tests.
-    #[cfg(test)]
+    /// The window's shared state, for the X11 backend's own tests.
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn shared_inner(&self) -> &Inner {
         self.inner
     }
