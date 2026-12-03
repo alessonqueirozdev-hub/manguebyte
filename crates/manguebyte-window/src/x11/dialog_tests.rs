@@ -744,6 +744,8 @@ fn a_refused_match_rule_ends_the_dialog() {
             "org.freedesktop.DBus.Error.LimitsExceeded",
             "",
         );
+        // The client is still sending; the bus stays until it goes.
+        while portal.read().is_some() {}
     });
     let why = error_text(ask(endpoint, DialogKind::OpenFiles, &FileDialog::new()));
     assert!(why.contains("refused a request"), "{why}");
@@ -1285,6 +1287,20 @@ use crate::window::{Window, WindowCx};
 const ASK: TimerId = TimerId(1);
 const WATCH: TimerId = TimerId(9);
 
+/// One test on the server at a time: the pointer and the windows are the
+/// whole server's. A server starts afresh when its last client leaves, and a
+/// client that connects meanwhile is dropped, so one connection stays for
+/// the whole run, as in the other X11 tests.
+fn x_server() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static KEPT: std::sync::OnceLock<RustConnection> = std::sync::OnceLock::new();
+    let guard = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    KEPT.get_or_init(|| RustConnection::connect(None).expect("an X server").0);
+    guard
+}
+
 /// What an application window with a dialog went through.
 #[derive(Default)]
 struct Shared {
@@ -1381,6 +1397,7 @@ fn xid_of(parent: &Value) -> u32 {
 #[test]
 #[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
 fn the_application_goes_on_while_a_dialog_is_open_and_gets_the_answer() {
+    let _server = x_server();
     let Some(bus) = daemon(false) else { return };
     let thread = portal(&bus.address, |portal| {
         let (call, handle) = portal.open(4);
@@ -1425,6 +1442,7 @@ fn the_application_goes_on_while_a_dialog_is_open_and_gets_the_answer() {
 #[test]
 #[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
 fn the_parent_is_the_window_and_cancelling_gives_nothing() {
+    let _server = x_server();
     let Some(bus) = daemon(false) else { return };
     let thread = portal(&bus.address, |portal| {
         let (call, handle) = portal.open(4);
@@ -1452,6 +1470,7 @@ fn the_parent_is_the_window_and_cancelling_gives_nothing() {
 #[test]
 #[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
 fn a_bus_with_no_portal_gives_a_clear_error_and_the_window_goes_on() {
+    let _server = x_server();
     let Some(bus) = daemon(false) else { return };
     let outcome = scenario(
         &bus,
@@ -1473,6 +1492,7 @@ fn a_bus_with_no_portal_gives_a_clear_error_and_the_window_goes_on() {
 #[test]
 #[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
 fn closing_the_window_closes_the_dialog() {
+    let _server = x_server();
     let Some(bus) = daemon(false) else { return };
     let thread = portal(&bus.address, |portal| {
         let (_, handle) = portal.open(4);
@@ -1500,6 +1520,7 @@ fn closing_the_window_closes_the_dialog() {
 #[test]
 #[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
 fn asking_the_application_to_quit_closes_the_dialog() {
+    let _server = x_server();
     let Some(bus) = daemon(false) else { return };
     let thread = portal(&bus.address, |portal| {
         let (_, handle) = portal.open(4);
@@ -1550,6 +1571,7 @@ fn press(connection: &RustConnection, window: u32) {
 #[test]
 #[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
 fn the_window_takes_no_pointer_input_while_a_dialog_is_open() {
+    let _server = x_server();
     let Some(bus) = daemon(false) else { return };
     let thread = portal(&bus.address, |portal| {
         let (call, handle) = portal.open(4);
@@ -1607,6 +1629,7 @@ fn the_window_takes_no_pointer_input_while_a_dialog_is_open() {
 #[test]
 #[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
 fn a_drag_over_the_window_ends_when_a_dialog_opens() {
+    let _server = x_server();
     let Some(bus) = daemon(false) else { return };
     let thread = portal(&bus.address, |portal| {
         let (call, handle) = portal.open(4);
@@ -1687,4 +1710,67 @@ fn a_drag_over_the_window_ends_when_a_dialog_opens() {
     };
     assert_eq!(answer[1] & 1, 0, "refused");
     assert_eq!(answer[2], 0, "no action");
+}
+
+/// What a window does with a press that is in its connection, unread, when
+/// a dialog's answer ends it: the race of the answer and the person's last
+/// click. With `drop` the pending input is handled before the window is
+/// enabled again, as the dialog does; without, as it did before.
+fn pending_press(bus: &Daemon, drop: bool) -> usize {
+    let outcome = scenario(
+        bus,
+        move |cx| {
+            let inner = cx.shared_inner();
+            let crate::window::Platform::X11(platform) = &inner.platform else {
+                panic!("an X11 window");
+            };
+            let modal = Modal::enter(platform, inner);
+            // The click comes while the dialog is open, and is still in the
+            // window's connection when the answer is read.
+            let other = RustConnection::connect(None).expect("an X server").0;
+            press(&other, platform.id().expect("open"));
+            other
+                .get_input_focus()
+                .expect("asked")
+                .reply()
+                .expect("the server took the press");
+            if drop {
+                platform.drop_pending_input(inner);
+            }
+            std::mem::drop(modal);
+            Ok(None)
+        },
+        true,
+        {
+            let after = Cell::new(None);
+            move |_, window: &Window, shared: &Shared| {
+                if shared.phase.get() != 2 {
+                    return;
+                }
+                let since = after.get().unwrap_or(shared.ticks.get());
+                after.set(Some(since));
+                if shared.ticks.get() - since >= 20 {
+                    window.close();
+                }
+            }
+        },
+    );
+    outcome
+        .shared
+        .events
+        .borrow()
+        .iter()
+        .filter(|event| matches!(event, Event::PointerDown { .. }))
+        .count()
+}
+
+#[test]
+#[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
+fn input_waiting_when_the_answer_comes_is_dropped_with_the_dialog() {
+    let _server = x_server();
+    let Some(bus) = daemon(false) else { return };
+    // Without the last look the press reaches the handler after the
+    // dialog, which is the race; with it, it does not.
+    assert_eq!(pending_press(&bus, false), 1);
+    assert_eq!(pending_press(&bus, true), 0);
 }

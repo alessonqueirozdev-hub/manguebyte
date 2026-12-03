@@ -650,7 +650,26 @@ impl X11Platform {
             .x11()
             .ok_or_else(|| refused("finding the application"))?;
         let mut request = Request::start(session_bus(), kind, dialog, window)?;
-        let _modal = Modal::enter(self, inner);
+        let modal = Modal::enter(self, inner);
+        let result = self.wait_for_answer(inner, app, x11, &mut request);
+        // Input that came while the dialog was open may still wait, read or
+        // not, when the answer is read: it is dropped while the window is
+        // still disabled, so that no click, key or close request meant for
+        // the dialog's time reaches the handler after it.
+        self.drop_pending_input(inner);
+        drop(modal);
+        result
+    }
+
+    /// Runs the loop until the request has an answer, or the window or
+    /// application ends it.
+    fn wait_for_answer(
+        &self,
+        inner: &Inner,
+        app: &crate::app::AppInner,
+        x11: &super::app::X11App,
+        request: &mut Request,
+    ) -> Result<Option<Vec<PathBuf>>, WindowError> {
         loop {
             // The window was closed, or the application asked to quit:
             // the dialog goes with them.
@@ -669,11 +688,7 @@ impl X11Platform {
             // What the window has to hear, then everyone's turn. Events
             // already read from the server do not wake the wait, so they are
             // handled first.
-            for _ in 0..8 {
-                if self.turn(inner, || {}) < EVENTS_PER_TURN {
-                    break;
-                }
-            }
+            self.drain(inner);
             let _ = x11rb::connection::Connection::flush(&self.connection);
             let windows = app.windows();
             let waited = x11.pump(&windows, Some(request.descriptor()), request.until());
@@ -682,6 +697,32 @@ impl X11Platform {
                 request.cancel();
                 return Err(why);
             }
+        }
+    }
+
+    /// Handles what the window's connection holds, a few turns at most.
+    fn drain(&self, inner: &Inner) {
+        for _ in 0..8 {
+            if self.turn(inner, || {}) < EVENTS_PER_TURN {
+                break;
+            }
+        }
+    }
+
+    /// Takes in everything the server sent the window up to now (a round
+    /// trip makes sure of it) and handles it while the window is disabled,
+    /// which drops the input among it.
+    fn drop_pending_input(&self, inner: &Inner) {
+        if !inner.is_open() {
+            return;
+        }
+        let synced = self
+            .connection
+            .get_input_focus()
+            .ok()
+            .and_then(|cookie| cookie.reply().ok());
+        if synced.is_some() {
+            self.drain(inner);
         }
     }
 }
