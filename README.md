@@ -141,10 +141,13 @@ opens two plugin binaries' editors in one process exist and are tested
 ([ADR 0007](docs/adr/0007-user-interface-layer.md)). By hand, only Mangue
 Pluck's CLAP editor has been opened in a host, REAPER on Windows, where it
 showed its title and knobs; working its knobs there, the VST 3 editors and
-Mangue Duck's are still to be tried. Windows on macOS come after; on Linux
-the editors open in X11 windows, tested under `Xvfb` through the framework's
-own host, not yet in a DAW, and application windows are tested there too, with
-no file dialogs yet. `cargo mangue` writes `.lv2` bundles and CI loads the examples'
+Mangue Duck's are still to be tried. The window layer opens a view inside a
+host's view on macOS and an X11 child window on Linux ([ADR
+0028](docs/adr/0028-macos-and-x11-windows.md)), tested on real views and
+under `Xvfb`. On Linux the editors open in those X11 windows, tested under
+`Xvfb` through the framework's own host, not yet in a DAW; on macOS no editor
+opens in its view yet. On Linux the window layer also makes application
+windows, tested there too, with no file dialogs yet. `cargo mangue` writes `.lv2` bundles and CI loads the examples'
 with lilv, but no LV2 host but the framework's own has run one and
 `lv2lint`, which the Ubuntu archive does not carry, has not checked one;
 LV2 plugins have no editor, and the MIDI 1.0 they send on the notify
@@ -158,7 +161,8 @@ tested natively and in Node.js, not yet in a browser's audio thread under
 load. Also missing: the AUv3 and AAX formats; encoding Opus speech (SILK
 and hybrid frames; CELT is written); Universal MIDI Packet output on
 Windows; the editors of hosted LV2 and AU plugins, and those of hosted
-CLAP and VST 3 plugins on macOS and Linux (on Windows they open, in tests).
+CLAP and VST 3 plugins on macOS (on Windows, and on Linux under `Xvfb`,
+they open, in tests).
 Hosting Audio Units through AudioToolbox runs only in the macOS job of
 continuous integration, not yet against a vendor's unit.
 

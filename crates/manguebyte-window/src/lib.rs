@@ -26,6 +26,10 @@
 //!   `IFileOpenDialog` and `IFileSaveDialog`. See the `win32` module
 //!   (built on Windows only) for what it does and does not do to the
 //!   process.
+//! - **macOS** (on macOS, child windows only): an `NSView` inside a `Cocoa`
+//!   parent, presenting as layer contents. See the `macos` module (built on
+//!   macOS only) for what it does and does not do, including what is not
+//!   there yet.
 //! - **X11** (on Linux): a child window inside an X11 parent, for plugin
 //!   editors, made with [`Window::open_with_context`] and driven by the
 //!   host's loop; or an application's own top-level window, driven by
@@ -50,7 +54,8 @@
 //! counting, timers, the text caret, and the queue that keeps the handler
 //! from being re-entered. A [`Clipboard`] is the system's on Win32 and for
 //! X11 application windows, and one of the window's own when headless; an
-//! X11 child window's reads nothing and refuses to write.
+//! X11 child window's reads nothing and refuses to write, and macOS has
+//! none yet.
 //!
 //! # Units
 //!
@@ -117,6 +122,7 @@
 
 mod app;
 mod clipboard;
+mod cocoa;
 mod convert;
 mod damage;
 mod dialog;
@@ -133,6 +139,10 @@ mod window;
 pub mod win32;
 #[cfg(target_os = "linux")]
 mod x11;
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub mod macos;
 
 pub use app::{App, AppWindowOptions, HeadlessApp, RunEnd};
 pub use clipboard::{Clipboard, MAX_CLIPBOARD_UNITS};
