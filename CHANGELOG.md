@@ -213,6 +213,56 @@ of a run no budget touched.
   about a second of them, or when its callback panics
   (`Error::CallbackPanicked`), and says so.
 
+### Browser engine (`manguebyte-web`)
+
+- Eight more effects in a part's chain, codes 15 to 22 (chain bits 15 to 22):
+  the formant filter (`formant.*`), the tape with wow and flutter
+  (`tape.*`), the ring modulator (`ringmod.*`), the frequency shifter
+  (`freqshift.*`), the transient shaper (`transient.*`), the three-band
+  compressor (`multiband.*`), the stereo widener with bass mono
+  (`widener.*`) and the granular delay (`granular.*`), the processors of
+  `manguebyte-dsp` of those names, each with its parameters, its curve for an
+  editor (three new kinds: `frequency_map`, `gain_envelope`, `width_curve`)
+  and its place in the chain's order. Measured through the engine
+  (`tests/effects_added.rs`): the ring modulator's sum and difference
+  tones, the frequency shifter's one sideband, the transient shaper's
+  gains, the compressor's band, the widener's mid and side, the tape's
+  harmonics and delay, the formant filter's response against its curve,
+  and the output in every quantum with the settings moving. The tape delays its part (411 frames at 48 kHz,
+  `Engine::part_latency_frames`, `partLatency`), and the others are not
+  delayed to match. The auto-pan, bitcrusher and tremolo were already
+  parts of the chain and stay the engine's own. There is no vocoder stage:
+  a chain has one signal. `Chain` has eight more fields and `Effect::ALL`
+  eight more entries, a change for Rust code that spells out every field.
+- **A change of behaviour:** `'all'` for a part's chain (`CHAIN.all`,
+  `Chain::ALL`) now includes the eight new stages, so its number is
+  different (bits 15 to 22 are set too) and a part made with it allocates
+  their memory, the granular delay's and the tape's lines most of all. They
+  start switched off and change nothing until switched on; `CHAIN.all_0_2`
+  is the thirteen it was.
+- A part plays in a tuning: `Engine::set_tuning`, `tune::decode`, the export
+  `mb_set_tuning` and `engine.setTuning(part, tuning)` in JavaScript, for
+  equal divisions of any period, the named temperaments, Scala `.scl` and
+  `.kbm` text and MTS messages, on the synth, every instrument of
+  `manguebyte-dsp` but the drums and the samplers; measured on each kind
+  (`tests/tuning.rs`). A session that sets none renders as it did.
+- Controllers for sampler parts: record kind 7
+  (`EventRecord::controller`, `engine.setController`) sets controller 0 to
+  511 to a value from 0 to 1, which the SFZ instrument's `<opcode>_onccN`
+  modulations and region filters read, and does what MIDI says for the
+  pedal and the channel mode messages (`tests/controllers.rs`).
+- The interface is still version 2 and has a revision, 1
+  (`ffi::ABI_REVISION`, `mb_abi_revision`, `engine.revision`, the bridge's
+  query 7): an older engine refuses the new chain bits and ignores the new
+  record kind, and `js/bridge.js` falls back to the thirteen effects of
+  0.2.0 for `'all'`. The sessions of 0.2.0 render the same bits
+  (`tests/compat.rs`, on x86-64 Linux).
+- The Aratu Bridge plugin carries all three: message 0x14 sets a tuning
+  and query 7 gives the revision (`docs/ARATU_BRIDGE.md`); controller
+  records and the new chain bits needed nothing new, and
+  `plugins/aratu-bridge/tests/same_bits.rs` plays them all over a socket
+  and compares them, bit for bit, with the engine.
+
 ### Fixed
 
 - A NaN delay time no longer reaches a delay line's buffer index

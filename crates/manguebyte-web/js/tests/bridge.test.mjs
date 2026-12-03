@@ -19,7 +19,7 @@ import {
   eventsBody,
   message,
 } from '../bridge.js';
-import { CHAIN, INSTRUMENT, KIND, paramId } from '../engine.js';
+import { CHAIN, INSTRUMENT, KIND, encodeTuning, paramId } from '../engine.js';
 
 const golden = readFileSync(new URL('./fixtures/bridge-golden.hex', import.meta.url), 'utf8')
   .split('\n')
@@ -396,5 +396,97 @@ test('an SFZ instrument goes as bytes, file by file', async () => {
   const failing = bridge.loadSfz(4, 'https://example.test/kit/kit.sfz', { fetch });
   await answer(MESSAGE.sfzBegin, -8);
   await assert.rejects(failing, /the part is not a sampler/);
+  bridge.release();
+});
+
+test('a tuning goes as its message, and the plugin\'s words come back', async () => {
+  const { bridge, socket } = await connected();
+  const setting = bridge.setTuning(3, { equal: 19 });
+  const [sent] = socket.take();
+  assert.equal(sent.kind, MESSAGE.setTuning);
+  assert.equal(MESSAGE.setTuning, 0x14);
+  const view = new DataView(sent.body.buffer, sent.body.byteOffset, sent.body.byteLength);
+  assert.equal(view.getUint16(0, true), 3);
+  assert.equal(view.getUint16(2, true), 0);
+  assert.equal(hex(sent.body.subarray(4)), hex(encodeTuning({ equal: 19 })));
+  socket.receive(reply(sent.request, 0));
+  await setting;
+
+  // The plugin says what is wrong with a tuning in its own words.
+  const refused = bridge.setTuning(3, { scala: 'x' });
+  const [second] = socket.take();
+  socket.receive(reply(second.request, -15, new TextEncoder().encode('.scl: no notes')));
+  await assert.rejects(refused, /setTuning: \.scl: no notes/);
+  const drums = bridge.setTuning(1, null);
+  const [third] = socket.take();
+  assert.deepEqual([...third.body.subarray(4)], [0], 'the default is one byte');
+  socket.receive(reply(third.request, -16));
+  await assert.rejects(drums, /drums, which have no tuning/);
+  await assert.rejects(bridge.keyFrequency(0, 69), /not available over the bridge/);
+  await assert.rejects(bridge.partLatency(0), /not available over the bridge/);
+  bridge.release();
+});
+
+test('the plugin\'s revision is asked for, and an older plugin is revision 0', async () => {
+  const { bridge, socket } = await connected();
+  assert.equal(bridge.revision, 0, 'until it is asked');
+  const asking = bridge.queryRevision();
+  const [query] = socket.take();
+  assert.equal(query.kind, MESSAGE.query);
+  assert.equal(QUERY.revision, 7);
+  assert.equal(new DataView(query.body.buffer, query.body.byteOffset).getUint32(0, true), QUERY.revision);
+  const payload = new Uint8Array(4);
+  new DataView(payload.buffer).setUint32(0, 1, true);
+  socket.receive(reply(query.request, 0, payload));
+  assert.equal(await asking, 1);
+  assert.equal(bridge.revision, 1);
+
+  // A plugin from before the query says it is not available.
+  const older = bridge.queryRevision();
+  const [again] = socket.take();
+  socket.receive(reply(again.request, -201));
+  assert.equal(await older, 0);
+  assert.equal(bridge.revision, 0);
+  bridge.release();
+});
+
+test('a controller is a record of kind 7, and a chain of every effect falls back for an older plugin', async () => {
+  const { bridge, socket } = await connected();
+  bridge.setController(2, 74, 0.5, undefined, 3);
+  await flush();
+  const [sent] = socket.take();
+  const { records } = events(sent.body);
+  assert.equal(records.length, 1);
+  assert.deepEqual(
+    [records[0].kind, records[0].part, records[0].param, records[0].value],
+    [KIND.controller, 2, 74, 0.5],
+  );
+  assert.ok(Number.isNaN(records[0].beat), 'as soon as possible');
+  assert.equal(new DataView(sent.body.buffer, sent.body.byteOffset).getUint8(8 + 13), 3, 'on channel 3');
+
+  // 'all' is every effect there is; a plugin that does not know the newer
+  // bits refuses them, and the part is made with the thirteen it has.
+  const chainOf = (message) => new DataView(message.body.buffer, message.body.byteOffset).getUint32(8, true);
+  const made = bridge.createPart(0, 'synth', 'all');
+  const [first] = socket.take();
+  assert.equal(chainOf(first), CHAIN.all);
+  socket.receive(reply(first.request, -4));
+  await flush();
+  const [retry] = socket.take();
+  assert.equal(retry.kind, MESSAGE.createPart);
+  assert.equal(chainOf(retry), CHAIN.all_0_2);
+  socket.receive(reply(retry.request, 0));
+  await made;
+  assert.equal(await bridge.partChain(0), CHAIN.all_0_2);
+  // Any other refusal is the caller's.
+  const refused = bridge.createPart(1, 'synth', 'all');
+  const [again] = socket.take();
+  socket.receive(reply(again.request, -5));
+  await assert.rejects(refused, /every part slot is taken/);
+  const named = bridge.createPart(2, 'synth', ['tape']);
+  const [one] = socket.take();
+  socket.receive(reply(one.request, -4));
+  await assert.rejects(named, /unknown chain bit/);
+  assert.deepEqual(socket.take(), [], 'not retried');
   bridge.release();
 });

@@ -32,6 +32,15 @@
 // reverb, limiter), setSend a part's send to its reverb, and effectCurve
 // gives the points an editor draws for an effect (VISUAL names the kind).
 //
+// The effects added after 0.2.0 (revision 1): the formant filter, the
+// tape, the ring modulator, the frequency shifter, the transient shaper,
+// the three-band compressor, the stereo widener and the granular delay, by
+// the names of EFFECT and the settings of EFFECT_PARAMS like the others.
+// setTuning(part, tuning) plays a part in equal divisions, a temperament, a
+// Scala scale or an MTS message, setController(part, number, value, time)
+// moves what a sampler's SFZ instrument binds to a controller, and
+// `revision` says which of these the engine has.
+//
 // Shared memory and its fallback. When SharedArrayBuffer is available the
 // records travel through a ring in shared memory (ring.js), with Atomics on
 // its head and tail, and nothing is posted per event. A page only gets
@@ -156,11 +165,22 @@ export const EFFECT = Object.freeze({
   delay: 12,
   glue: 13,
   limiter: 14,
+  formant: 15,
+  tape: 16,
+  ringmod: 17,
+  freqshift: 18,
+  transient: 19,
+  multiband: 20,
+  widener: 21,
+  granular: 22,
 });
 
 /**
  * Chain bits, as `Chain::bits` gives them: one per effect a part can have.
- * 'full' is the chain parts are made with, the low-pass and the reverb.
+ * 'full' is the chain parts are made with, the low-pass and the reverb;
+ * 'all' every effect there is, and 'all_0_2' the thirteen an engine of
+ * revision 0 (0.2.0) has, which is what 'all' meant until the eight added
+ * after them.
  */
 export const CHAIN = Object.freeze({
   none: 0,
@@ -178,23 +198,40 @@ export const CHAIN = Object.freeze({
   tremolo: 1 << EFFECT.tremolo,
   autopan: 1 << EFFECT.autopan,
   delay: 1 << EFFECT.delay,
-  all: (1 << 13) - 1,
+  formant: 1 << EFFECT.formant,
+  tape: 1 << EFFECT.tape,
+  ringmod: 1 << EFFECT.ringmod,
+  freqshift: 1 << EFFECT.freqshift,
+  transient: 1 << EFFECT.transient,
+  multiband: 1 << EFFECT.multiband,
+  widener: 1 << EFFECT.widener,
+  granular: 1 << EFFECT.granular,
+  all_0_2: (1 << 13) - 1,
+  all: ((1 << 13) - 1) | (0xff << 15),
 });
 
 /** A part's effects in the order its chain runs them (`Effect::PART_ORDER`). */
 export const EFFECT_ORDER = Object.freeze([
   'highpass',
   'lowpass',
+  'formant',
   'eq',
   'drive',
+  'tape',
   'bitcrush',
+  'ringmod',
+  'freqshift',
+  'transient',
   'compressor',
+  'multiband',
   'chorus',
   'flanger',
   'phaser',
   'tremolo',
   'autopan',
+  'widener',
   'delay',
+  'granular',
   'reverb',
 ]);
 
@@ -218,6 +255,23 @@ export const EFFECT_PARAMS = Object.freeze({
   autopan: Object.freeze(['rate', 'depth', 'shape', 'sync']),
   delay: Object.freeze(['time', 'feedback', 'mix', 'damping', 'pingpong', 'sync']),
   reverb: Object.freeze(['mix', 'decay']),
+  formant: Object.freeze(['vowel', 'shift', 'gain', 'mix']),
+  tape: Object.freeze(['drive', 'wow', 'flutter', 'mix', 'asymmetry', 'drift', 'wow_rate', 'flutter_rate']),
+  ringmod: Object.freeze(['frequency', 'mix', 'spread']),
+  freqshift: Object.freeze(['shift', 'feedback', 'mix']),
+  transient: Object.freeze(['attack_gain', 'sustain_gain', 'attack_time', 'sustain_time']),
+  multiband: Object.freeze([
+    'low_threshold', 'mid_threshold', 'high_threshold',
+    'low_ratio', 'mid_ratio', 'high_ratio',
+    'low_makeup', 'mid_makeup', 'high_makeup',
+    'low_attack', 'mid_attack', 'high_attack',
+    'low_release', 'mid_release', 'high_release',
+    'knee', 'low_freq', 'high_freq',
+  ]),
+  widener: Object.freeze(['width', 'bass_mono', 'bass_freq']),
+  granular: Object.freeze([
+    'position', 'size', 'density', 'pitch', 'mix', 'feedback', 'spray', 'pitch_spray', 'spread',
+  ]),
 });
 
 /** What an editor draws for each effect (`Visual`), as the parameter JSON's `visual` names it. */
@@ -237,6 +291,14 @@ export const VISUAL = Object.freeze({
   autopan: 'lfo_shape',
   delay: 'delay_taps',
   reverb: 'reverb_decay',
+  formant: 'filter_curve',
+  tape: 'transfer_curve',
+  ringmod: 'lfo_shape',
+  freqshift: 'frequency_map',
+  transient: 'gain_envelope',
+  multiband: 'eq_curve',
+  widener: 'width_curve',
+  granular: 'delay_taps',
 });
 
 /** The names a `shape` setting can be given as text, in the order of their values. */
@@ -245,6 +307,153 @@ export const SHAPES = Object.freeze({
   tremolo: Object.freeze(['sine', 'triangle', 'square', 'saw_up', 'saw_down']),
   autopan: Object.freeze(['sine', 'triangle', 'square', 'saw_up', 'saw_down']),
 });
+
+/**
+ * The named temperaments a tuning can have, in the order of the
+ * `temperament` byte of a tuning message (`tune::TEMPERAMENTS`).
+ */
+export const TEMPERAMENTS = Object.freeze([
+  'equal',
+  'pythagorean',
+  'quarter_comma_meantone',
+  'werckmeister_iii',
+  'kirnberger_iii',
+  'vallotti',
+  'young',
+  'just',
+]);
+
+/** The size of a tuning message's header (`tune::HEADER_BYTES`). */
+export const TUNING_HEADER_BYTES = 40;
+
+/** The most bytes a tuning message may have (`tune::MAX_BYTES`). */
+export const TUNING_MAX_BYTES = 1 << 16;
+
+/** The pitch classes by name, for a temperament's `key`. */
+const PITCH_CLASSES = Object.freeze({
+  C: 0, 'C#': 1, Db: 1, D: 2, 'D#': 3, Eb: 3, E: 4, F: 5, 'F#': 6, Gb: 6, G: 7, 'G#': 8, Ab: 8, A: 9, 'A#': 10, Bb: 10, B: 11,
+});
+
+function textBytes(name, value) {
+  if (typeof value === 'string') return new TextEncoder().encode(value);
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (Array.isArray(value)) return Uint8Array.from(value);
+  throw new TypeError(`tuning ${name} must be text or bytes`);
+}
+
+function wholeNumber(name, value, low, high) {
+  if (!Number.isInteger(value) || value < low || value > high) {
+    throw new RangeError(`tuning ${name} must be a whole number from ${low} to ${high}, not ${value}`);
+  }
+  return value;
+}
+
+function finiteNumber(name, value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new RangeError(`tuning ${name} must be a number, not ${value}`);
+  return value;
+}
+
+/**
+ * The bytes of a tuning message (`tune::decode` reads them) for `tuning`,
+ * a Uint8Array:
+ *
+ *   null                                 12 equal steps to the octave, A4 at 440 Hz
+ *   { equal: 19 }                        19 equal steps to the octave
+ *   { equal: 13, period: 1901.955 }      13 to a period of 1901.955 cents (Bohlen-Pierce)
+ *   { temperament: 'werckmeister_iii' }  a name of TEMPERAMENTS, on the root `key` (0 to 11 or 'C',
+ *                                        'F#', 'Bb'..., default C)
+ *   { scala: sclText }                   a Scala scale, `.scl` text or bytes, with the keyboard
+ *                                        mapping `mapping`, `.kbm` text or bytes, if it has one
+ *   { mts: bytes }                       a MIDI Tuning Standard system-exclusive message, which
+ *                                        changes the tuning the part has
+ *
+ * and, beside `equal`, `temperament` and `scala` without a `mapping`:
+ *
+ *   referenceKey: 69, referenceHz: 440   the key that sounds the frequency
+ *   transpose: 0                         keys the keyboard is shifted by
+ *   detune: 0                            cents every key is moved by
+ *
+ * A mapping brings its own reference, so `referenceKey` and `referenceHz`
+ * with a `mapping` are refused, and an `mts` message takes no settings at
+ * all. `{ referenceHz: 415 }` alone is 12 equal steps at baroque pitch.
+ */
+export function encodeTuning(tuning) {
+  if (tuning === null || tuning === undefined) return Uint8Array.of(0);
+  if (typeof tuning !== 'object') throw new TypeError('a tuning is null or an object');
+  const known = [
+    'equal', 'period', 'temperament', 'key', 'scala', 'mapping', 'mts',
+    'referenceKey', 'referenceHz', 'transpose', 'detune',
+  ];
+  for (const name of Object.keys(tuning)) {
+    if (!known.includes(name)) throw new RangeError(`a tuning has no setting ${name}`);
+  }
+  const scales = ['equal', 'temperament', 'scala', 'mts'].filter((name) => tuning[name] !== undefined);
+  if (scales.length > 1) throw new RangeError(`a tuning is one of equal, temperament, scala and mts, not ${scales.join(' and ')}`);
+  const [scale = 'equal'] = scales;
+  const reference = tuning.referenceKey !== undefined || tuning.referenceHz !== undefined;
+  const common = reference || tuning.transpose !== undefined || tuning.detune !== undefined;
+  if (scale === 'mts' && common) throw new RangeError('an mts message takes no reference, transpose or detune');
+  if (scale === 'scala' && tuning.mapping !== undefined && reference) {
+    throw new RangeError('a keyboard mapping brings its own reference: leave out referenceKey and referenceHz');
+  }
+  if (tuning.period !== undefined && scale !== 'equal') throw new RangeError('period is a setting of equal');
+  if (tuning.key !== undefined && scale !== 'temperament') throw new RangeError('key is a setting of temperament');
+  if (tuning.mapping !== undefined && scale !== 'scala') throw new RangeError('mapping is a setting of scala');
+
+  const header = new Uint8Array(TUNING_HEADER_BYTES);
+  const view = new DataView(header.buffer);
+  let payload = new Uint8Array(0);
+  let kind;
+  switch (scale) {
+    case 'equal': {
+      kind = 1;
+      const divisions = tuning.equal === undefined ? 12 : tuning.equal;
+      view.setUint32(4, wholeNumber('equal', divisions, 1, 0xffffffff), true);
+      const period = tuning.period === undefined ? 1200 : finiteNumber('period', tuning.period);
+      if (period <= 0) throw new RangeError(`tuning period must be above 0 cents, not ${period}`);
+      view.setFloat64(16, period, true);
+      break;
+    }
+    case 'temperament': {
+      kind = 2;
+      const index = TEMPERAMENTS.indexOf(tuning.temperament);
+      if (index < 0) throw new RangeError(`no temperament ${tuning.temperament}: ${TEMPERAMENTS.join(', ')}`);
+      const key = tuning.key === undefined ? 0 : tuning.key;
+      const pitchClass = typeof key === 'string' ? PITCH_CLASSES[key] : key;
+      if (pitchClass === undefined) throw new RangeError(`no pitch class ${key}`);
+      header[1] = index;
+      header[2] = wholeNumber('key', pitchClass, 0, 11);
+      break;
+    }
+    case 'scala': {
+      kind = 3;
+      const scl = textBytes('scala', tuning.scala);
+      const kbm = tuning.mapping === undefined ? new Uint8Array(0) : textBytes('mapping', tuning.mapping);
+      view.setUint32(4, scl.length, true);
+      view.setUint32(12, kbm.length, true);
+      payload = new Uint8Array(scl.length + kbm.length);
+      payload.set(scl, 0);
+      payload.set(kbm, scl.length);
+      break;
+    }
+    default:
+      kind = 4;
+      payload = textBytes('mts', tuning.mts);
+  }
+  header[0] = kind;
+  header[3] = wholeNumber('referenceKey', tuning.referenceKey ?? 69, 0, 127);
+  const hz = finiteNumber('referenceHz', tuning.referenceHz ?? 440);
+  if (hz <= 0) throw new RangeError(`tuning referenceHz must be above 0, not ${hz}`);
+  view.setInt32(8, wholeNumber('transpose', tuning.transpose ?? 0, -0x80000000, 0x7fffffff), true);
+  view.setFloat64(24, hz, true);
+  view.setFloat64(32, finiteNumber('detune', tuning.detune ?? 0), true);
+  const bytes = new Uint8Array(header.length + payload.length);
+  bytes.set(header, 0);
+  bytes.set(payload, header.length);
+  if (bytes.length > TUNING_MAX_BYTES) throw new RangeError(`a tuning message is at most ${TUNING_MAX_BYTES} bytes`);
+  return bytes;
+}
 
 /** The part number the curve and running exports take for the master bus (`ffi::MASTER`). */
 const MASTER = -1;
@@ -287,6 +496,8 @@ export const STATUS = Object.freeze({
   [-12]: 'the input is too large',
   [-13]: 'the part has instruments it has not taken yet',
   [-14]: 'no such effect',
+  [-15]: 'the tuning is not valid, or the module cannot tune parts',
+  [-16]: 'the part plays drums, which have no tuning',
   [-100]: 'a later load of the same part took over',
   [-101]: 'the module has no sampler parts',
   [-102]: 'the part was made again, given another kind or removed before its instrument was measured',
@@ -474,6 +685,13 @@ export class ManguebyteEngine {
     /** The parts' scopes in shared memory, once the worklet says it fills them. */
     this.scopes = null;
     this.offeredScopes = scopes;
+    /**
+     * The revision of the engine's interface (`ffi::ABI_REVISION`), once it is
+     * ready: 0 for the engine of 0.2.0, 1 for one that has the effects added
+     * after it, tunings and controllers. A call or a record the engine of an
+     * older revision does not know is refused or ignored, never a crash.
+     */
+    this.revision = 0;
     /** How partScope and partLevels get what they give: 'shared', 'message', or null for a module without them. */
     this.scopeMode = null;
     this.sampleRate = context.sampleRate;
@@ -502,6 +720,7 @@ export class ManguebyteEngine {
   receive(message) {
     switch (message && message.type) {
       case 'ready':
+        this.revision = message.revision ?? 0;
         this.scopeMode = message.scopes ?? null;
         this.scopes = this.scopeMode === 'shared' ? this.offeredScopes : null;
         this.readyCallbacks.resolve();
@@ -984,6 +1203,81 @@ export class ManguebyteEngine {
         this.removeEffect(part, name, time);
       }
     }
+  }
+
+  /**
+   * Sets controller `controller` (0 to 511) of sampler part `part` to
+   * `value`, 0 to 1, at `time` (default: now), on MIDI channel `channel`:
+   * what the `<opcode>_onccN` opcodes of its SFZ instrument read, from the
+   * filter's cutoff and the volume to the envelopes' times (see the
+   * sampler's documentation). Controllers 0 to 119 are MIDI's, whose
+   * messages carry a value of 0 to 127: pass 64 / 127 for what a controller
+   * sends as 64; 128 to 511 are SFZ 2's extended ones, which no MIDI message
+   * reaches. A value out of 0 to 1 is held to it. The value moves there over
+   * 10 ms. Controller 64 is the sustain pedal (down from 64 / 127 up, up
+   * below it); 120 all sound off, 121 reset all controllers and 123 all
+   * notes off act whatever the value, as in MIDI, on the channel the call
+   * names. A part that plays no SFZ instrument
+   * leaves the record unrouted (`stats().unrouted`); an engine of revision 0
+   * ignores it (`stats().ignored`).
+   */
+  setController(part, controller, value, time = undefined, channel = 0) {
+    if (!Number.isInteger(controller) || controller < 0 || controller > 511) {
+      throw new RangeError(`controller must be a whole number from 0 to 511, not ${controller}`);
+    }
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new RangeError(`controller value must be a number, not ${value}`);
+    if (!Number.isInteger(channel) || channel < 0 || channel > 15) {
+      throw new RangeError(`channel must be a whole number from 0 to 15, not ${channel}`);
+    }
+    return this.schedule({ frame: this.frameFor(time), kind: KIND.controller, part, channel, param: controller, value });
+  }
+
+  /**
+   * Makes part `part` play in `tuning` (see encodeTuning for what it is):
+   * the notes that start from the next frame rendered take their pitches
+   * from it, the ones sounding keep theirs, and a key a keyboard mapping
+   * leaves out does not sound. The synth, the instruments of
+   * manguebyte-dsp and the samplers are tuned; the drums are not, and the
+   * call rejects. A part keeps its tuning through setInstrument and loses
+   * it when createPart makes it again; `null` puts back 12 equal steps at
+   * A4 = 440 Hz. A control call, not an event: it takes effect when the
+   * worklet handles it, not on a frame. Resolves once it has. Rejects, with
+   * the engine's words, for a tuning the engine cannot make (a scale that is
+   * not a scale), and over an engine of revision 0.
+   */
+  async setTuning(part, tuning) {
+    const bytes = encodeTuning(tuning);
+    // A worklet from before tunings (an old file, cached) does not know the
+    // message and answers nothing: the same as a module that cannot make one.
+    const answer = await this.request('setTuning', { part, bytes: bytes.buffer }, [bytes.buffer]);
+    const result = answer !== null && typeof answer === 'object' && typeof answer.status === 'number'
+      ? answer
+      : { status: -15, error: null };
+    if (result.status !== 0) {
+      const detail = result.error && result.error.byteLength > 0
+        ? new TextDecoder().decode(result.error)
+        : (STATUS[result.status] ?? `status ${result.status}`);
+      throw new Error(`setTuning: ${detail}`);
+    }
+  }
+
+  /** The frequency in hertz key `key` of `part` sounds in its tuning, or NaN if there is no such part. */
+  async keyFrequency(part, key) {
+    const hertz = await this.request('keyFrequency', { part, key });
+    // A worklet that predates tunings answers nothing: no such key to say.
+    return typeof hertz === 'number' ? hertz : Number.NaN;
+  }
+
+  /**
+   * How many frames late `part` puts its sound out because of its
+   * effects: the tape's delay, 411 frames at 48 kHz, while it is on or
+   * fading; 0 otherwise. The other parts are not delayed to match. Null if
+   * there is no such part.
+   */
+  async partLatency(part) {
+    const frames = await this.request('partLatency', { part });
+    // A worklet that predates the call answers nothing: it cannot say.
+    return typeof frames === 'number' && frames >= 0 ? frames : null;
   }
 
   /** Sets how much of `part` goes to the master bus's shared reverb, 0 to 1, at `time`. */

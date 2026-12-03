@@ -118,8 +118,27 @@ fn page_script(port: u16, done: &AtomicBool, rounds: usize) {
             match step % 8 {
                 0 => {
                     client
-                        .set_chain(0, Chain::FULL.with(Effect::Delay).with(Effect::Chorus))
+                        .set_chain(
+                            0,
+                            Chain::FULL
+                                .with(Effect::Delay)
+                                .with(Effect::Chorus)
+                                .with(Effect::Tape)
+                                .with(Effect::Multiband)
+                                .with(Effect::Granular),
+                        )
                         .unwrap();
+                    // A tuning for the part, and for one that plays drums.
+                    let nineteen = manguebyte_web::tune::TuningSpec::Equal {
+                        divisions: 19,
+                        period_cents: 1_200.0,
+                    }
+                    .encode(manguebyte_web::tune::Reference::default());
+                    assert_eq!(client.set_tuning(0, &nineteen).unwrap().0, 0);
+                    assert_eq!(
+                        client.set_tuning(1, &nineteen).unwrap().0,
+                        manguebyte_web::ffi::status::NOT_TUNABLE
+                    );
                 }
                 2 => {
                     client.set_instrument(1, InstrumentKind::DrumKit).unwrap();

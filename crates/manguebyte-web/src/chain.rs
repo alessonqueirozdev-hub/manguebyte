@@ -12,6 +12,7 @@ use crate::fx::{
     Bitcrush, Clock, Drive, Echo, Equaliser, Modulated, PhaserFx, ResonantFilter, Squeeze, Stage,
     StageOps, Switch, Wobble, gain_from_db, pan_gains,
 };
+use crate::inserts::{Grains, Multiband, Ring, Shifter, Tape, Transients, Vowel, Widen};
 use crate::params::{self, ChainParams, LEVEL_SMOOTHING};
 
 /// The reverb counts as silent when its output stays below this, -120 dB,
@@ -284,6 +285,14 @@ struct Stages {
     tremolo: Option<Box<Stage<Wobble>>>,
     autopan: Option<Box<Stage<Wobble>>>,
     delay: Option<Box<Echo>>,
+    formant: Option<Box<Stage<Vowel>>>,
+    tape: Option<Box<Stage<Tape>>>,
+    ringmod: Option<Box<Stage<Ring>>>,
+    freqshift: Option<Box<Stage<Shifter>>>,
+    transient: Option<Box<Stage<Transients>>>,
+    multiband: Option<Box<Stage<Multiband>>>,
+    widener: Option<Box<Stage<Widen>>>,
+    granular: Option<Box<Stage<Grains>>>,
 }
 
 fn boxed<E: StageOps>(stage: &mut Option<Box<E>>) -> Option<&mut dyn StageOps> {
@@ -310,6 +319,14 @@ impl Stages {
             Effect::Tremolo => boxed(&mut self.tremolo),
             Effect::Autopan => boxed(&mut self.autopan),
             Effect::Delay => boxed(&mut self.delay),
+            Effect::Formant => boxed(&mut self.formant),
+            Effect::Tape => boxed(&mut self.tape),
+            Effect::Ringmod => boxed(&mut self.ringmod),
+            Effect::Freqshift => boxed(&mut self.freqshift),
+            Effect::Transient => boxed(&mut self.transient),
+            Effect::Multiband => boxed(&mut self.multiband),
+            Effect::Widener => boxed(&mut self.widener),
+            Effect::Granular => boxed(&mut self.granular),
             Effect::Glue | Effect::Limiter => None,
         }
     }
@@ -329,6 +346,14 @@ impl Stages {
             Effect::Tremolo => shared(&self.tremolo),
             Effect::Autopan => shared(&self.autopan),
             Effect::Delay => shared(&self.delay),
+            Effect::Formant => shared(&self.formant),
+            Effect::Tape => shared(&self.tape),
+            Effect::Ringmod => shared(&self.ringmod),
+            Effect::Freqshift => shared(&self.freqshift),
+            Effect::Transient => shared(&self.transient),
+            Effect::Multiband => shared(&self.multiband),
+            Effect::Widener => shared(&self.widener),
+            Effect::Granular => shared(&self.granular),
             Effect::Glue | Effect::Limiter => None,
         }
     }
@@ -375,6 +400,20 @@ impl Stages {
                     self.delay = Some(Box::new(Echo::new(params, spec, on)));
                 }
             }
+            Effect::Formant => stage(&mut self.formant, rate, on, || Vowel::new(params, spec)),
+            Effect::Tape => stage(&mut self.tape, rate, on, || Tape::new(params, spec)),
+            Effect::Ringmod => stage(&mut self.ringmod, rate, on, || Ring::new(params, spec)),
+            Effect::Freqshift => {
+                stage(&mut self.freqshift, rate, on, || Shifter::new(params, spec))
+            }
+            Effect::Transient => stage(&mut self.transient, rate, on, || {
+                Transients::new(params, spec)
+            }),
+            Effect::Multiband => stage(&mut self.multiband, rate, on, || {
+                Multiband::new(params, spec)
+            }),
+            Effect::Widener => stage(&mut self.widener, rate, on, || Widen::new(params, spec)),
+            Effect::Granular => stage(&mut self.granular, rate, on, || Grains::new(params, spec)),
             Effect::Lowpass | Effect::Reverb | Effect::Glue | Effect::Limiter => {}
         }
     }
@@ -429,6 +468,14 @@ impl ChainDsp {
             tremolo: None,
             autopan: None,
             delay: None,
+            formant: None,
+            tape: None,
+            ringmod: None,
+            freqshift: None,
+            transient: None,
+            multiband: None,
+            widener: None,
+            granular: None,
         };
         for effect in Effect::PART_ORDER {
             if present.has(effect) {
@@ -494,6 +541,16 @@ impl ChainDsp {
             }
         }
         true
+    }
+
+    /// How many frames late the effects at work put the part out: the
+    /// tape's, while it is.
+    pub(crate) fn latency_frames(&self) -> usize {
+        self.stages
+            .tape
+            .as_deref()
+            .filter(|stage| !stage.is_idle())
+            .map_or(0, |stage| stage.fx.latency_frames())
     }
 
     /// Whether the reverb is cleared and skipped until sound reaches it.
@@ -613,6 +670,14 @@ impl ChainDsp {
             tremolo: Tremolo,
             autopan: Autopan,
             delay: Delay,
+            formant: Formant,
+            tape: Tape,
+            ringmod: Ringmod,
+            freqshift: Freqshift,
+            transient: Transient,
+            multiband: Multiband,
+            widener: Widener,
+            granular: Granular,
         );
     }
 

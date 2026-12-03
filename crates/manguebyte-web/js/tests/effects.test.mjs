@@ -142,6 +142,56 @@ for (const shared of [true, false]) {
   });
 }
 
+test('the effects added after 0.2.0 switch on, sound and draw their curves', { skip: skipWithoutWasm }, async () => {
+  const context = new FakeContext(0);
+  const engine = await make(context);
+  try {
+    await engine.createPart(0, 'poly', 'none');
+    const settings = {
+      formant: [2],
+      tape: { drive: 12 },
+      ringmod: [300],
+      freqshift: [50],
+      transient: [6, 0],
+      multiband: { low_threshold: -30 },
+      widener: [0.5],
+      granular: { mix: 0.5 },
+    };
+    const added = Object.keys(settings);
+    for (const name of added) await engine.setEffect(0, name, settings[name]);
+    assert.equal(await engine.partChain(0), added.reduce((bits, name) => bits | CHAIN[name], 0));
+    engine.noteOn(0, 55, 1, 0.01);
+    const { left, right } = await context.run(Math.ceil(0.4 / (QUANTUM / RATE)));
+    assert.ok(peak(left) > 1e-4 && left.every(Number.isFinite) && right.every(Number.isFinite));
+    assert.equal(await engine.paramValue(0, 'formant.vowel'), 2);
+    assert.equal(await engine.paramValue(0, 'tape.drive'), 12);
+    assert.equal(await engine.paramValue(0, 'multiband.low_threshold'), -30);
+    assert.equal(await engine.paramValue(0, 'transient.attack_gain'), 6);
+    for (const name of added) {
+      assert.equal(await engine.effectRunning(0, name), true, name);
+      const curve = await engine.effectCurve(0, name, 32);
+      assert.equal(curve.visual, VISUAL[name], name);
+      assert.ok(curve.x.length >= 1 && curve.x.length === curve.y.length, name);
+      assert.ok([...curve.x, ...curve.y].every(Number.isFinite), name);
+    }
+    // The transient shaper's curve reaches its attack gain.
+    const transient = await engine.effectCurve(0, 'transient', 64);
+    assert.ok(Math.abs(Math.max(...transient.y) - 6) < 1.5);
+    // Switched off, and fading out.
+    for (const name of added) engine.removeEffect(0, name);
+    // Past the fade, 10 ms: none of the eight has a tail, so none is left
+    // running, though the note still sounds.
+    await context.run(20);
+    for (const name of added) {
+      assert.equal(await engine.paramValue(0, `${name}.on`), 0, name);
+      assert.equal(await engine.effectRunning(0, name), false, name);
+    }
+    await engine.close();
+  } finally {
+    engine.release();
+  }
+});
+
 test('setEffects makes a method chain the part\'s effects', { skip: skipWithoutWasm }, async () => {
   const context = new FakeContext(0);
   const engine = await make(context);

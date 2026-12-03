@@ -53,6 +53,7 @@ export const KIND = Object.freeze({
   choke: 4,
   all_notes_off: 5,
   cancel: 6,
+  controller: 7,
 });
 
 /** The bits of the `flags` byte. Bits 1 to 7 are reserved. */

@@ -18,6 +18,7 @@ use common::*;
 use manguebyte::prelude::*;
 use manguebyte_web::{
     Chain, Effect, Engine, EventRecord, InstrumentKind, Pushed, SfzLoad, master_latency_frames,
+    tune::{self, Reference, TuningSpec},
 };
 
 /// The largest block the harness renders, and so the engine's quantum.
@@ -31,6 +32,43 @@ enum Call {
     Instrument(u16, InstrumentKind),
     SetChain(u16, Chain),
     Sfz(u16),
+    /// The part plays in the tuning message of this index of
+    /// `tuning_messages`.
+    Tuning(u16, usize),
+}
+
+/// The tunings the session sets: nineteen steps to the octave, a
+/// temperament, and an MTS message that changes the temperament.
+fn tuning_messages() -> Vec<Vec<u8>> {
+    let sysex = [
+        0xF0, 0x7F, 0x7F, 0x08, 0x02, 0x00, 0x01, 69, 69, 0x40, 0x00, 0xF7,
+    ];
+    vec![
+        TuningSpec::Equal {
+            divisions: 19,
+            period_cents: 1_200.0,
+        }
+        .encode(Reference::default()),
+        TuningSpec::Temperament {
+            temperament: 3,
+            key: 2,
+        }
+        .encode(Reference {
+            hz: 415.0,
+            ..Reference::default()
+        }),
+        TuningSpec::Mts(&sysex).encode(Reference::default()),
+    ]
+}
+
+/// The tone, its filter and its volume moved by controllers 74 and 300.
+fn controlled_instrument() -> (String, Vec<(String, Vec<u8>)>) {
+    let (text, files) = tone_instrument();
+    let text = text.replace(
+        "<global>",
+        "<global> cutoff=900 cutoff_oncc74=3600 amplitude_oncc300=-60",
+    );
+    (text, files)
 }
 
 fn calls() -> Vec<(usize, Call)> {
@@ -41,10 +79,32 @@ fn calls() -> Vec<(usize, Call)> {
         (0, Call::Sfz(2)),
         (
             0,
-            Call::Create(3, InstrumentKind::Plucked, Chain::FULL.with(Effect::Delay)),
+            Call::Create(
+                3,
+                InstrumentKind::Plucked,
+                Chain::FULL
+                    .with(Effect::Delay)
+                    .with(Effect::Ringmod)
+                    .with(Effect::Granular),
+            ),
         ),
-        // While it plays: an effect part 0 has never had, and a new kit.
-        (30_000, Call::SetChain(0, Chain::FULL.with(Effect::Chorus))),
+        (0, Call::Tuning(0, 0)),
+        (0, Call::Tuning(2, 0)),
+        (0, Call::Tuning(3, 1)),
+        // While it plays: effects part 0 has never had, a new kit, and a
+        // change of the tuning of a part that sounds.
+        (
+            30_000,
+            Call::SetChain(
+                0,
+                Chain::FULL
+                    .with(Effect::Chorus)
+                    .with(Effect::Tape)
+                    .with(Effect::Widener)
+                    .with(Effect::Multiband),
+            ),
+        ),
+        (36_000, Call::Tuning(3, 2)),
         (48_000, Call::Instrument(1, InstrumentKind::AnalogKit)),
     ]
 }
@@ -76,6 +136,23 @@ fn events() -> Vec<BeatRecord> {
     events.push(at(1.25, EventRecord::note_off(0, 2, 69)));
     events.push(at(1.5, EventRecord::note_on(0, 2, 64, 0.7)));
     events.push(at(2.5, EventRecord::note_off(0, 2, 64)));
+    // The newer effects, on parts that have them from the start and on one
+    // that is given them while it plays; controllers of the sampler.
+    events.push(at(0.5, EventRecord::param(0, 3, id("ringmod.on"), 1.0)));
+    events.push(at(0.5, EventRecord::param(0, 3, id("ringmod.mix"), 0.4)));
+    events.push(at(0.9, EventRecord::param(0, 3, id("granular.on"), 1.0)));
+    events.push(at(1.3, EventRecord::param(0, 0, id("tape.on"), 1.0)));
+    events.push(at(1.3, EventRecord::param(0, 0, id("multiband.on"), 1.0)));
+    events.push(at(1.4, EventRecord::param(0, 0, id("widener.on"), 1.0)));
+    events.push(at(
+        1.4,
+        EventRecord::param(0, 0, id("multiband.low_makeup"), 6.0),
+    ));
+    events.push(at(0.1, EventRecord::controller(0, 2, 74, 0.2)));
+    events.push(at(0.9, EventRecord::controller(0, 2, 74, 0.9)));
+    events.push(at(1.1, EventRecord::controller(0, 2, 300, 0.7)));
+    events.push(at(1.45, EventRecord::controller(0, 2, 64, 1.0)));
+    events.push(at(2.2, EventRecord::controller(0, 2, 64, 0.0)));
     events.push(at(0.0, EventRecord::param(0, 3, id("delay.on"), 1.0)));
     events.push(at(0.0, EventRecord::param(0, 3, id("delay.sync"), 1.0)));
     events.push(at(
@@ -130,13 +207,19 @@ fn reference(tempo: f64, events: &[BeatRecord]) -> (Vec<f32>, Vec<f32>) {
         record.frame = (event.beat * frames_per_beat).round() as u64 + latency;
         assert_eq!(engine.push(record), Pushed::Queued);
     }
-    let (text, files) = tone_instrument();
+    let (text, files) = controlled_instrument();
+    let messages = tuning_messages();
     let mut left = Vec::with_capacity(FRAMES);
     let mut right = Vec::with_capacity(FRAMES);
     let mut pending = calls().into_iter().peekable();
     while left.len() < FRAMES {
         while let Some((_, call)) = pending.next_if(|&(at, _)| at <= left.len()) {
             match call {
+                Call::Tuning(part, index) => {
+                    let current = engine.part_tuning(part).unwrap().clone();
+                    let tuning = tune::decode(&messages[index], &current).unwrap();
+                    engine.set_tuning(part, &tuning).unwrap();
+                }
                 Call::Create(part, kind, chain) => {
                     engine.create_part_with(part, kind, chain).unwrap()
                 }
@@ -170,7 +253,8 @@ fn bridged(tempo: f64, events: &[BeatRecord], pattern: &[usize]) -> (Vec<f32>, V
         .with_block_pattern(pattern)
         .with_tempo(tempo);
     let mut client = connect(&mut harness);
-    let (text, files) = tone_instrument();
+    let (text, files) = controlled_instrument();
+    let messages = tuning_messages();
     let mut left = Vec::with_capacity(FRAMES);
     let mut right = Vec::with_capacity(FRAMES);
     let mut sent_events = false;
@@ -181,6 +265,11 @@ fn bridged(tempo: f64, events: &[BeatRecord], pattern: &[usize]) -> (Vec<f32>, V
                 Call::Create(part, kind, chain) => client.create_part(part, kind, chain).unwrap(),
                 Call::Instrument(part, kind) => client.set_instrument(part, kind).unwrap(),
                 Call::SetChain(part, chain) => client.set_chain(part, chain).unwrap(),
+                Call::Tuning(part, index) => {
+                    let (status, text) = client.set_tuning(part, &messages[index]).unwrap();
+                    assert!(text.is_empty(), "{}", String::from_utf8_lossy(&text));
+                    status
+                }
                 Call::Sfz(part) => {
                     let summary = client.load_sfz(part, &text, &files).unwrap();
                     let summary = summary.unwrap_or_else(|(status, text)| {

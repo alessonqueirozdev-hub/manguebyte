@@ -351,6 +351,20 @@ impl Client {
         Ok(self.request(page::SET_CHAIN, &body)?.0)
     }
 
+    /// Gives a part a tuning, the bytes of a tuning message
+    /// ([`manguebyte_web::tune`]); returns the status and what the plugin
+    /// said with it.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails.
+    pub fn set_tuning(&mut self, part: u16, message: &[u8]) -> Result<Reply, ClientError> {
+        let mut body = part.to_le_bytes().to_vec();
+        body.extend_from_slice(&[0, 0]);
+        body.extend_from_slice(message);
+        self.request(page::SET_TUNING, &body)
+    }
+
     /// Removes a part; returns the status.
     ///
     /// # Errors

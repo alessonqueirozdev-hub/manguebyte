@@ -879,6 +879,9 @@ fn a_sample_that_is_not_a_number_does_not_stick_in_any_effect() {
             ));
         }
         records.push(EventRecord::param(0, 0, id(ids::SEND), 0.7));
+        // The vowel I has a formant at 270 Hz, near the sine: the formant
+        // filter lets it through, where the vowel A, at 730 Hz, would not.
+        records.push(EventRecord::param(0, 0, id(ids::FORMANT_VOWEL), 2.0));
         // Struck again later, clean this time up to the poison.
         records.push(EventRecord::note_on(30_000, 0, 60, 1.0));
         push_all(&mut engine, &records);
@@ -886,10 +889,13 @@ fn a_sample_that_is_not_a_number_does_not_stick_in_any_effect() {
         assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
         let recovered = engine.stats().recovered;
         assert!(recovered >= 1, "{poison}: {recovered}");
-        // Before the poison came out, and after the second note, sound.
-        assert!(peak(&left[1_000..3_900]) > 0.01);
+        // Before the poison came out, and after the second note, sound: the
+        // twenty-one effects together, the formant filter's vowel and the
+        // ring modulator among them, leave a sine of 0.5 at about 0.005, and
+        // what is cleared away is exactly 0.
+        assert!(peak(&left[1_000..3_900]) > 1e-3);
         assert!(
-            peak(&left[30_200..33_000]) > 0.01,
+            peak(&left[30_200..33_000]) > 1e-3,
             "{poison}: the effects play again"
         );
         // The shared reverb, fed by the send, is finite too.

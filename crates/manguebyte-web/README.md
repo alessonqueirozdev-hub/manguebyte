@@ -53,7 +53,11 @@ reads the drum map, so these are fixed: a change to any of them that an
 existing reader or writer would get wrong is a change to `ffi::ABI_VERSION`
 (now 2) and must be agreed with Aratu. The flags byte was a compatible
 change: it was padding written as 0, which still means no flag, and an
-engine from before it ignores it.
+engine from before it ignores it; so is kind 7, which an older engine
+counts as ignored. What is added without changing what existed does not move
+the version: it moves `ffi::ABI_REVISION` (now 1: 0 is the interface of
+0.2.0), `mb_abi_revision` and `engine.revision`, which say what a page may
+ask for.
 `tests/record.rs`, `tests/ring.rs` and `js/tests/ring.test.mjs` pin them,
 the last two against the same golden bytes.
 
@@ -64,15 +68,15 @@ the last two against the same golden bytes.
 | Bytes  | Field      | Type | Meaning |
 |--------|------------|------|---------|
 | 0..8   | `frame`    | u64  | the frame the event lands on, counted from the engine's first |
-| 8      | `kind`     | u8   | 1 note on, 2 note off, 3 param, 4 choke, 5 all notes off, 6 cancel |
+| 8      | `kind`     | u8   | 1 note on, 2 note off, 3 param, 4 choke, 5 all notes off, 6 cancel, 7 controller |
 | 9      | `flags`    | u8   | bit 0 accent (note on); bits 1 to 7 reserved: written as 0, ignored |
 | 10..12 | `part`     | u16  | the part the event is for |
 | 12     | `note`     | u8   | MIDI note, 0 to 127 (note on and note off) |
-| 13     | `channel`  | u8   | MIDI channel, 0 to 15 (note on and note off) |
+| 13     | `channel`  | u8   | MIDI channel, 0 to 15 (note on, note off and controller) |
 | 14..16 | padding    |      | written as 0, never read |
 | 16..20 | `velocity` | f32  | 0 to 1 (note on); 0 is a note off |
-| 20..24 | `param`    | u32  | the parameter: the 32-bit FNV-1a hash of its identifier, such as `"lowpass.cutoff"` (param) |
-| 24..32 | `value`    | f64  | the parameter's new value in its own units, finite (param) |
+| 20..24 | `param`    | u32  | the parameter: the 32-bit FNV-1a hash of its identifier, such as `"lowpass.cutoff"` (param); the controller's number, 0 to 511 (controller) |
+| 24..32 | `value`    | f64  | the parameter's new value in its own units, finite (param); the controller's value, 0 to 1 (controller) |
 
 An accented note on (flag bit 0, a note Aratu writes in capitals) plays
 louder and brighter: a synth note 3.5 dB louder, with its filter envelope
@@ -85,8 +89,10 @@ documentation gives the details.
 Choke stops every note of the part at once; all notes off releases them,
 never with a click (see [Playing live](#playing-live)); cancel drops the
 part's events due on its frame or later that came before it, and fades its
-notes out there. Code 0 and codes above 6 are not kinds. A record with
-an unknown kind, or with a field its kind uses out of range, is ignored
+notes out there. A controller record (kind 7, added after the others, see
+[Controllers](#controllers)) sets one of the controllers an SFZ instrument
+binds its opcodes to, on a sampler part. Code 0 and codes above 7 are not
+kinds. A record with an unknown kind, or with a field its kind uses out of range, is ignored
 and counted; fields a kind does not use may hold anything. An event whose
 frame has passed lands on the first frame of the quantum being rendered,
 and one further ahead waits.
@@ -249,15 +255,22 @@ also take the time a message takes to cross, which no browser reports.
 Every part has a chain of effects, which run in a fixed order:
 
 ```text
-high-pass → low-pass → EQ → drive → bitcrush → compressor
-  → chorus → flanger → phaser → tremolo → auto-pan → delay → reverb
+high-pass → low-pass → formant → EQ → drive → tape → bitcrush
+  → ring modulator → frequency shifter → transient shaper → compressor
+  → multiband compressor → chorus → flanger → phaser → tremolo → auto-pan
+  → widener → delay → granular delay → reverb
   → gain and pan → send to the master bus's reverb
 ```
 
 Tone first, so that what is driven and compressed is the sound as it was
 meant; dynamics before modulation, so that the compressor does not pump
-with a sweep; time last, so that each echo and each reflection carries the
-colour of everything before it. The order does not depend on the order of
+with a sweep; the stereo image after what moves it; time last, so that each
+echo and each reflection carries the colour of everything before it. The
+eight effects after the thirteen of 0.2.0 (formant, tape, ring modulator,
+frequency shifter, transient shaper, multiband compressor, widener and
+granular delay, codes 15 to 22) sit among them in that order; a part
+without them runs the others as it always did, bit for bit
+(`tests/compat.rs` hashes sessions of 0.2.0). The order does not depend on the order of
 a method chain: `.delay(0.25).chorus()` and `.chorus().delay(0.25)` sound
 the same.
 
@@ -292,9 +305,19 @@ The signal processing is `manguebyte-dsp`'s: `StateVariableFilter` for the
 filters, `Biquad` designed by `BiquadCoefficients` (Audio EQ Cookbook) for
 the equaliser, `ShaperCurve` for the drive, `Compressor`, `Chorus` for the
 chorus and the flanger, `Phaser`, `Lfo` for the tremolo and the auto-pan,
-`DelayLine` for the delay, `Reverb`, `Limiter`. The bitcrusher, the gain
-stages of the tremolo and auto-pan, and the delay's heads, damping and
-ping-pong routing are this crate's.
+`DelayLine` for the delay, `Reverb`, `Limiter`; and for the eight added
+after 0.2.0, `FormantFilter`, `TapeSaturation`, `RingModulator`,
+`FrequencyShifter`, `TransientShaper`, `MultibandCompressor`,
+`StereoWidener` and `GranularDelay`, each passed its settings and
+nothing else (`src/inserts.rs`). The bitcrusher, the gain stages of the
+tremolo and auto-pan, and the delay's heads, damping and ping-pong
+routing are this crate's: so the bitcrusher, the tremolo and the auto-pan
+are not `manguebyte-dsp`'s `Bitcrusher`, `Tremolo` and `AutoPan`, whose
+settings (the pan law, a mono source placed, a smoothing time, the
+stereo phase) they do not have; changing what they are would change what
+every session renders, so they stay. `manguebyte-dsp`'s `Vocoder` is not
+an effect of a part: it imposes the spectrum of a second signal on the
+first, and a chain has one.
 
 ### Every effect and parameter
 
@@ -363,6 +386,48 @@ evenly in ratios; the parameter JSON gives every scale exactly.
 | | `sync` | beats | 0 to 16, 0 is off | 0 | linear |
 | `reverb`, `reverb_decay` | `mix` | | 0 to 1 | 0.15 | linear |
 | | `decay` | s | 0.2 to 10 | 1.6 | skew 0.35 |
+| `formant`, `filter_curve` | `vowel` | | 0 A, 1 E, 2 I, 3 O, 4 U; between morphs | 0 | linear |
+| | `shift` | st | -12 to 12 | 0 | linear |
+| | `gain` | dB | -24 to 24 | 0 | linear |
+| | `mix` | | 0 to 1 | 1 | linear |
+| `tape`, `transfer_curve` | `drive` | dB | 0 to 30 | 6 | linear |
+| | `wow` (depth) | cents | 0 to 30 | 3 | linear |
+| | `flutter` (depth) | cents | 0 to 10 | 1 | linear |
+| | `mix` | | 0 to 1 | 1 | linear |
+| | `asymmetry` | | 0 to 0.5 | 0.15 | linear |
+| | `drift` | | 0 to 1 | 0.5 | linear |
+| | `wow_rate` | Hz | 0.5 to 4 | 0.8 | log |
+| | `flutter_rate` | Hz | 2 to 25 | 7 | log |
+| `ringmod`, `lfo_shape` | `frequency` (carrier) | Hz | 1 to 20 000 | 440 | log |
+| | `mix` | | 0 to 1 | 1 | linear |
+| | `spread` (right carrier ahead, in cycles) | | 0 to 1 | 0 | linear |
+| `freqshift`, `frequency_map` | `shift` | Hz | -5 000 to 5 000 | 10 | linear |
+| | `feedback` | | -0.95 to 0.95 | 0 | linear |
+| | `mix` | | 0 to 1 | 1 | linear |
+| `transient`, `gain_envelope` | `attack_gain` | dB | -24 to 24 | 6 | linear |
+| | `sustain_gain` | dB | -24 to 24 | 0 | linear |
+| | `attack_time` | ms | 2 to 200 | 20 | log |
+| | `sustain_time` | ms | 60 to 3 000 | 400 | log |
+| `multiband`, `eq_curve` | `low_threshold`, `mid_threshold`, `high_threshold` | dB | -60 to 0 | -18 | linear |
+| | `low_ratio`, `mid_ratio`, `high_ratio` | | 1 to 20 | 4 | log |
+| | `low_makeup`, `mid_makeup`, `high_makeup` | dB | 0 to 24 | 0 | linear |
+| | `low_attack`, `mid_attack`, `high_attack` | ms | 0.1 to 200 | 10 | log |
+| | `low_release`, `mid_release`, `high_release` | ms | 5 to 2 000 | 120 | log |
+| | `knee` (all three) | dB | 0 to 24 | 6 | linear |
+| | `low_freq` (low meets mid) | Hz | 40 to 1 000 | 200 | log |
+| | `high_freq` (mid meets high) | Hz | 1 000 to 16 000 | 2 000 | log |
+| `widener`, `width_curve` | `width` | | 0 to 2 | 1.5 | linear |
+| | `bass_mono` | | 0 or 1 | 0 | switch |
+| | `bass_freq` | Hz | 20 to 1 000 | 120 | log |
+| `granular`, `delay_taps` | `position` | s | 0 to 1 | 0.25 | skew 0.35 |
+| | `size` (grain) | ms | 5 to 500 | 60 | log |
+| | `density` (grains a second) | Hz | 0.5 to 200 | 30 | log |
+| | `pitch` | st | -24 to 24 | 0 | linear |
+| | `mix` | | 0 to 1 | 0.5 | linear |
+| | `feedback` | | -0.95 to 0.95 | 0 | linear |
+| | `spray` | s | 0 to 0.5 | 0.05 | skew 0.35 |
+| | `pitch_spray` | st | 0 to 24 | 0 | linear |
+| | `spread` (stereo) | | 0 to 1 | 0.5 | linear |
 | (every part) | `send` | | 0 to 1 | 0 | linear |
 
 What they do, in short:
@@ -426,6 +491,48 @@ What they do, in short:
   it. Times are limited to 4 s (`DELAY_MAX_SECONDS`).
 - **Reverb**: the reverb parts always had (an eight-line feedback delay
   network), sleeping while nothing reaches it.
+- **Formant**: three band-pass resonances at the first three formants of a
+  vowel (Peterson and Barney's averages for men's voices, 1952), morphed
+  from A to U and moved by `shift` semitones; a buzzy source through it
+  speaks.
+- **Tape**: pre-emphasis, an asymmetric `tanh` saturation at four times the
+  rate, de-emphasis, and the wow and flutter of an unsteady transport, a
+  delay line read at a moving place. **It delays its part**: 411 frames at
+  48 kHz, always while it is on or fading, wow and flutter at 0 included.
+  The other parts are not delayed to match: `partLatency(part)` in
+  JavaScript, `Engine::part_latency_frames` and `mb_part_latency_frames`
+  say how late, and a note on a part with the tape is heard that late.
+  Cross-fading in, the dry signal is not delayed, so a switch makes a
+  10 ms comb.
+- **Ring modulator**: the part times a cosine at `frequency`, which turns a
+  tone at `f` into two, at `f + c` and `|f - c|`. Its own carrier only: a
+  sidechain would be a second signal.
+- **Frequency shifter**: every partial moved by `shift` hertz, one
+  sideband only (a 90-degree network of all-pass sections; the image is 90
+  dB down from 20 Hz to as far below Nyquist). `feedback` shifts the output
+  again, a rising or falling spiral.
+- **Transient shaper**: the start of a note and its tail raised or lowered
+  separately, with no threshold, so that it does not depend on how loud a
+  note is.
+- **Multiband compressor**: a Linkwitz-Riley crossover of the fourth order
+  into three bands, each compressed alone and added up again. A make-up
+  gain glides over 20 ms like every level, which this crate does a frame
+  at a time while it moves. There is no parallel `mix`: the bands add up to
+  an all-pass of the input, so a dry path would not line up with them.
+- **Widener**: mid and side, `L = M + width·S` and `R = M - width·S`; the
+  mid, and so the mono sum, is never touched. With `bass_mono` on, the
+  side below `bass_freq` is taken away by a crossover of the fourth order.
+  A part that is mono (the synth, the drums) has no side to widen.
+- **Granular delay**: grains of what came `position` seconds before, read
+  at their own pitch through a Hann window, scattered by `spray` and
+  `pitch_spray` and placed in the stereo field by `spread`, up to 64 at a
+  time; the random choices repeat for every render. Switched off it fades
+  out over 10 ms: the grains do not ring on, as a delay's echoes do.
+
+None of the eight is put to sleep in silence, as the delay and the reverb
+are: they run while they are on, and their filters can fall into the
+subnormal numbers in WebAssembly, which `NoDenormals` does nothing about
+(TECH_DEBT).
 
 ### Curves
 
@@ -446,6 +553,16 @@ JavaScript, `await engine.effectCurve(part, 'eq', 256)` gives
 | `delay_taps` | time after a sound, s | gain of the echo heard then, the louder side, until -60 dB |
 | `reverb_decay` | time, s, to 1.5 times the decay | level of the tail, dB |
 | `bitcrush_steps` | input sample, -1 to 1 | output sample |
+| `frequency_map` | frequency in, Hz, evenly spaced in octaves | frequency out, Hz (the absolute value of `f + shift`) |
+| `gain_envelope` | time after a hit that dies away 8.7 dB every 50 ms, s, to 0.5 | gain the transient shaper applies, dB |
+| `width_curve` | frequency, Hz, evenly spaced in octaves | gain of the side signal, 0 to 2 |
+
+(`filter_curve` is also the formant filter's response, `eq_curve` the
+multiband compressor's gain for a steady full-scale sine, `transfer_curve`
+the tape's bend with the drive's axes, `lfo_shape` one cycle of the ring
+modulator's gain, 1 at the crest of the carrier, and `delay_taps` the
+granular delay's nominal echoes, at multiples of `position` plus half the
+`spray`.)
 
 They are `manguebyte-dsp`'s own response curves (`manguebyte_dsp::curve`),
 made from the settings the parameters hold with the limits the effects
@@ -463,6 +580,14 @@ apply, so what is drawn is what the effect runs:
 | tremolo, auto-pan | `LfoCycle`, through what the effect does with its wave |
 | delay | `DelayTaps`, with the ping-pong's spread between the sides: echo `k` of the louder side is the tap's gain times `1 - p/2 + p/2·|1-2p|^(k-1)`, `p` the ping-pong |
 | reverb | `ReverbDecay` at 1 kHz, where reverberation times are quoted (a part's reverb has damping 0.45 and size 0.6; the shared one its parameters) |
+| formant | three `SvfResponse` band-passes at the vowel's formants, added as the filter adds them; the bandwidths and levels are the filter's, which does not publish them, held to its own response by `tests/effects_added.rs` |
+| tape | `TapeSaturation::curve`, the bend before the emphasis and the transport, with the mix |
+| ring modulator | the gain over one cycle, `1 - mix + mix·cos` |
+| frequency shifter | the absolute value of `f + shift` |
+| transient shaper | the processor itself, run over a hit |
+| multiband | `CrossoverResponse` bands, each turned down by what a `Compressor` settles at for a steady full-scale sine in it, and lifted by its make-up |
+| widener | the width, times the crossover's high-pass response while bass mono is on |
+| granular | nominal echoes: `k` times (`position` + half `spray`), gain `mix` times the absolute `feedback` to the power `k - 1` |
 
 The bitcrusher is this crate's own, and so is its staircase; so is the
 tube's curve. `tests/effects.rs` checks every curve against the `manguebyte-dsp`
@@ -559,6 +684,99 @@ once it is evaluated. `removeEffect`, `setSend`, `setMaster`,
 `EFFECT_ORDER`, `EFFECT_PARAMS`, `VISUAL`, `SHAPES` and `SCOPE_FRAMES`
 name everything.
 
+The eight effects added after 0.2.0 are used the same way, by their names
+(`formant`, `tape`, `ringmod`, `freqshift`, `transient`, `multiband`,
+`widener`, `granular`):
+
+```js
+await engine.setEffect(0, 'ringmod', { frequency: 300, mix: 0.7 }, nextBar);
+await engine.setEffect(0, 'tape', { drive: 12, wow: 8 }, nextBar);
+await engine.setEffects(1, { widener: [1.8, true, 150], granular: { position: 0.2, mix: 0.4 } });
+console.log(await engine.partLatency(0)); // 411: the tape delays its part
+```
+
+`CHAIN.all` is every effect there is, `CHAIN.all_0_2` the thirteen it was
+before: a part made with `'all'` now has the eight added stages too, which
+take their memory when it is made (the granular delay's lines and the tape's
+most), and `CHAIN.all` is a different number. Over the bridge, `createPart` and `setChain` with `'all'` fall back
+to those thirteen for a plugin that does not know the rest, and `revision`
+stays 0 until `await bridge.queryRevision()` asks the plugin.
+
+## Controllers
+
+`engine.setController(part, controller, value, time, channel = 0)` sets
+controller `controller`, 0 to 511, of sampler part `part` to `value`, 0 to
+1, on the frame of `time`: a record of kind 7. It is what an SFZ
+instrument's `<opcode>_onccN` modulations read (`cutoff_oncc74=2400`,
+`amplitude_oncc300=100`, `fileg_depth_oncc1`, the `ampeg_` stages and the
+others `manguebyte-sampler` lists), and so what moves a region's filter and
+volume from the page, with the precision of an `f64`, not of a MIDI byte:
+`64 / 127` is what a controller sends as 64. 0 to 119 are MIDI's, 128 to
+511 SFZ 2's extended ones, which no MIDI message reaches. The value moves
+there over 10 ms (`CONTROLLER_SMOOTHING_SECONDS` in the sampler), a note
+that starts meanwhile starting with the value it has then; it is the same
+whatever the quantum (`tests/controllers.rs`).
+
+The pedal and the channel mode messages are the channel's, as in MIDI:
+controller 64 is the sustain pedal (down from `64 / 127` up, up below it),
+and 120 all sound off, 121 reset all controllers and 123 all notes off act
+whatever the value. A controller set before
+the instrument loads stays set (the instrument's `set_ccN` starts only the
+controllers nobody has set). A part that is not a sampler leaves the record
+unrouted (`stats().unrouted`); an engine from before the kind ignores it
+(`stats().ignored`). Another record kind for the pitch wheel is not here
+(TECH_DEBT).
+
+## Tuning
+
+`engine.setTuning(part, tuning)` makes a part play in a
+`manguebyte_dsp::tuning::Tuning`: the notes that start from the next frame
+rendered take their pitches from it, those sounding keep theirs, and a key
+a keyboard mapping leaves out does not sound.
+
+```js
+await engine.setTuning(0, { equal: 19 });                        // 19 steps to the octave
+await engine.setTuning(1, { temperament: 'werckmeister_iii', key: 'C', referenceHz: 415 });
+await engine.setTuning(2, { scala: sclText, mapping: kbmText }); // .scl and .kbm, as text or bytes
+await engine.setTuning(3, { mts: sysexBytes });                  // MIDI Tuning Standard
+await engine.setTuning(0, null);                                 // 12 steps, A4 = 440 Hz
+engine.keyFrequency(0, 69);                                      // what a key sounds, Hz
+```
+
+A tuning is `{ equal, period }` (steps to a period of `period` cents, 1200
+for the octave), `{ temperament, key }` (a name of `TEMPERAMENTS`: equal,
+pythagorean, quarter-comma meantone, Werckmeister III, Kirnberger III,
+Vallotti, Young or just, on a root `key` from 0 to 11 or `'C'`...`'B'`),
+`{ scala, mapping }` or `{ mts }`; beside the first three, without a
+`mapping`, `referenceKey` and `referenceHz`, `transpose` in keys and
+`detune` in cents. A mapping brings its own reference, an MTS message
+changes the tuning the part already has (a note change the keys it names, a
+bulk dump every key), and either refuses the settings it makes meaningless.
+`encodeTuning` writes the message
+([`tune`](src/tune.rs) documents its bytes) and `mb_set_tuning` reads it
+from the input area. That is a control call, which allocates and parses the
+text: in a browser it runs in the worklet between two render quanta, like
+the parse of an SFZ text, so a message is held to 64 KiB
+(`TUNING_MAX_BYTES`, `tune::MAX_BYTES`) to bound the pause; the plugin of
+the bridge does it on its server thread. A message that is not a tuning is
+refused with its reason (`BAD_TUNING`, -15, and the text buffer), and a part
+that plays drums with `NOT_TUNABLE` (-16).
+
+Every instrument but the drums (`drums`, `analog_kit`, `drum_kit`) takes
+its pitches from the tuning: the synth, the instruments of
+`manguebyte-dsp` and the samplers, which move a sample by the difference
+between the key's pitch in the tuning and its own number (their regions
+and filter tracking still follow the key number). `tests/tuning.rs`
+plays each kind in 19 steps and measures that it is a fifth below where
+the usual tuning puts it. A part keeps its tuning when it is given another
+instrument and loses it when it is made again; a part's default is 12
+steps and A4 at 440 Hz, which is every key's own number to the bit, so a
+session that sets none renders as it did. A tuning is a control call, not
+an event: it takes effect between quanta, not on a frame, and it is not
+cancelled with a part's events. In Rust, `Engine::set_tuning` and
+`Engine::part_tuning`, and `tune::decode` makes a `Tuning` from the
+bytes; over the bridge, message 0x14 ([`docs/ARATU_BRIDGE.md`](../../docs/ARATU_BRIDGE.md)).
+
 ## Scopes and levels
 
 Every part keeps its latest 4 096 frames (`SCOPE_FRAMES`, 85 ms at
@@ -621,6 +839,24 @@ padding, then the left and right channels of `capacity` frames each, frame
 and `partScope` and `partLevels` against the engine in both modes.
 
 ## What did not change in the contract
+
+The effects, tuning and controllers added after 0.2.0 keep `ffi::ABI_VERSION`
+at 2 and move `ffi::ABI_REVISION` to 1: chain bits 15 to 22 are new (an
+older engine refuses them with `BAD_CHAIN`, and `js/bridge.js` makes a part
+of `'all'` with the thirteen it knows then), their parameters are new ids,
+`tape.on` makes a part late by the tape's delay (a part without it is not),
+record kind 7 is new (an older engine ignores it), and the exports
+`mb_abi_revision`, `mb_set_tuning`, `mb_key_frequency` and
+`mb_part_latency_frames` and the statuses -15 and -16 are new; `js/worklet.js`
+looks for them by name, answers the tuning calls as for a tuning it cannot
+make without them, and says `revision` 0 without `mb_abi_revision`. A part's
+description lists more parameters only for the effects in its chain.
+`Chain::ALL` and `Effect::ALL` are longer, which a Rust program that spelled
+every field of `Chain` or matched every `Event` must follow. Everything else
+is as it was, to the bit: `tests/compat.rs` renders sessions of 0.2.0 (every
+instrument, every effect of 0.2.0 swept, the master bus, an SFZ instrument
+with a filter and a controller modulation) and compares hashes taken before
+the change.
 
 The record, the ring and the drum map are as they were, and
 `ffi::ABI_VERSION` stays 2: everything here is added beside what was
