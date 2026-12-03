@@ -59,6 +59,18 @@ manguebyte-window = { workspace = true, features = ["testing"] }
 manguebyte-clap.workspace = true
 manguebyte-vst3.workspace = true
 manguebyte-lv2.workspace = true
+# The picture an example editor draws, rendered without a window, which the
+# X11 tests compare with what the server shows.
+manguebyte-gui = { workspace = true, features = ["headless"] }
+manguebyte-ui.workspace = true
+
+# The X11 tests play an application on a virtual X server: they make the
+# editors' parent windows, read pixels back with `GetImage`, inject input
+# with XTEST, and wait on the descriptors the editors ask to be told about
+# with `poll`, as an application's loop does.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", default-features = false, features = ["event", "std"] }
+x11rb = { version = "=0.14.0", default-features = false, features = ["xtest"] }
 
 [lints]
 workspace = true

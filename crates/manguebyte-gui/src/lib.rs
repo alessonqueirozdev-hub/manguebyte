@@ -68,11 +68,23 @@
 //!
 //! # Windows
 //!
-//! Only Win32 parents have a backend so far. An editor asked to open in
-//! any other kind of window says it does not support it
+//! Inside a host, an editor opens in a Win32 window on Windows and in an
+//! X11 window on Linux (ADR 0028). Asked to open in any other kind of
+//! window, it says it does not support it
 //! ([`EditorSpec::supports`](manguebyte_plugin::editor::EditorSpec::supports))
 //! and refuses with
 //! [`EditorError::Unsupported`](manguebyte_plugin::editor::EditorError::Unsupported).
+//!
+//! An editor on Linux has no thread and no loop of its own: it runs from
+//! the host's (CLAP `timer-support` and `posix-fd-support`, VST 3
+//! `IRunLoop`). Its frames run on a timer of the host's, so it does not
+//! open on a host that gives none: with
+//! [`EditorError::NoHostLoop`](manguebyte_plugin::editor::EditorError::NoHostLoop)
+//! where the host offers neither timers nor descriptors, and
+//! [`EditorError::Platform`](manguebyte_plugin::editor::EditorError::Platform)
+//! where it only watches descriptors. What the X11 window does and does not
+//! do yet (no clipboard, no drops, no dead keys or input methods) is
+//! `manguebyte-window`'s, and so the editor's.
 //!
 //! # Application windows
 //!

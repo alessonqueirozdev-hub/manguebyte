@@ -32,10 +32,14 @@ pub(crate) type HeadlessHook = Arc<dyn Fn(crate::HeadlessEditor) + Send + Sync>;
 /// nothing is kept from one to the next except what the function captures.
 ///
 /// [`open`](EditorSpec::open) makes a child window inside the host's window
-/// with `manguebyte-window` (on Win32; other kinds of parent are refused
-/// with [`EditorError::Unsupported`] until their backends exist), builds a
+/// with `manguebyte-window` (a Win32 window on Windows, an X11 window on
+/// Linux; other kinds of parent are refused with
+/// [`EditorError::Unsupported`] until their backends exist), builds a
 /// [`Root`](manguebyte_ui::Root) on the
-/// [`EditorContext`] the wrapper gave, and from then on:
+/// [`EditorContext`] the wrapper gave. Under X11 the window and its frame
+/// timer run from the host's loop: a host that offers none is refused with
+/// [`EditorError::NoHostLoop`], and one that watches descriptors but gives
+/// no timers with [`EditorError::Platform`]. From then on the editor:
 ///
 /// - forwards the window's input to the root: pointer, wheel, keys and
 ///   focus, in logical pixels (of the design, for an editor that
@@ -376,7 +380,8 @@ impl EditorSpec for Editor {
     }
 
     /// The kinds of parent there is a window backend for: Win32 on
-    /// Windows, and every kind for an editor that opens headless.
+    /// Windows, X11 on Linux, and every kind for an editor that opens
+    /// headless.
     fn supports(&self, api: WindowApi) -> bool {
         self.backend().supports(api)
     }

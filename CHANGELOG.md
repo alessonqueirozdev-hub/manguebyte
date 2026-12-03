@@ -141,11 +141,45 @@ of a run no budget touched.
   window manager, in the `Window probe (X11)` job; what the test plays (the
   window manager, other programs' clipboard and drags) has not been tried
   with real ones.
-- The plugin wrappers and `manguebyte-gui` do not open editors in hosts on
-  Linux yet (part 3), there are no file dialogs (part 6), and child windows
-  have no clipboard or drops ([TECH_DEBT](docs/TECH_DEBT.md) items 124 and
-  127).
+- On Linux there are no file dialogs (part 6), and child windows, the ones
+  plugin editors are in, have no clipboard or drops
+  ([TECH_DEBT](docs/TECH_DEBT.md) items 124 and 127).
 - `WindowError` has two new variants, `NoHostLoop` and `Unavailable`.
+
+### Plugin editors in hosts on Linux
+
+- The editors of plugins made with the framework open inside a host's X11
+  window, in CLAP (`gui` with `CLAP_WINDOW_API_X11`) and in VST 3
+  (`IPlugView` with `kPlatformTypeX11EmbedWindowID`), as they do inside a
+  Win32 window on Windows ([ADR 0028](docs/adr/0028-macos-and-x11-windows.md),
+  part 3, Linux half). `manguebyte_gui::Editor` now supports `WindowApi::X11`
+  on Linux and opens its window with `Window::open_with_context`, so the
+  editor runs from the host's loop (CLAP `timer-support` and
+  `posix-fd-support`, VST 3 `IRunLoop` queried from the `IPlugFrame`) and
+  never from a thread of its own. Nothing was needed in the two wrappers
+  themselves: they already offered the loop to the editor contract.
+- An editor refuses a host that gives it no loop: `set_parent` (CLAP) and
+  `attached` (VST 3) answer failure, with nothing left registered, where the
+  host offers neither timers nor descriptors, and also where it offers
+  descriptors but no timers, since frames could not run (`EditorError::NoHostLoop`
+  and `EditorError::Platform`).
+- `manguebyte-host` opens hosted CLAP and VST 3 editors in X11 windows. It
+  already kept the editor's timers (`pump`, `next_editor_timer`) and listed its
+  descriptors (`editor_fds`, `editor_fd_ready`) for the application's loop;
+  that is now tested through a real plugin.
+- Tested on every pull request under `Xvfb`, in the `Window probe (X11)`
+  job: the example plugins' libraries, hosted through CLAP and through VST 3,
+  open their editors in a window of the test's, whose pixels read back from
+  the server are, for Mangue Duck, exactly what the same editor draws without
+  a window; a drag injected with XTEST reaches the host as a gesture and the
+  hosted processor (Mangue Pluck's audio half reports it, Mangue Duck ducks by
+  the new depth); an editor opens at a new scale, closes and opens twenty
+  times leaving no window, descriptor or timer; the editor of a dropped plugin
+  and of a parent window destroyed under it go cleanly; and two plugin
+  binaries in one process draw and edit on their own. **Not tried:** no
+  third-party host (no DAW was available), no window manager, no XEmbed, and
+  no desktop's X server or XWayland; see [TECH_DEBT](docs/TECH_DEBT.md) items
+  95 and 124.
 
 ### Devices
 

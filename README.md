@@ -88,7 +88,7 @@ behind it and more breadth: a full GUI toolkit, with plugin editors on
 macOS and Linux as well as Windows; AUv3 and AAX; Audio Units proven in
 real hosts; hosting of plugins' editors; SIMD wrappers
 and lookup tables among its DSP utilities; and applications that run on
-iOS and Android. Manguebyte's editors open on Windows only, its Audio Unit
+iOS and Android. Manguebyte's editors open on Windows and Linux (on Linux only tested under `Xvfb`, in no DAW), its Audio Unit
 (version 2) passes `auval` in CI but has not been loaded in a DAW, its
 mobile builds are compiled in CI but not run on a device, and it has none
 of the rest yet. [docs/JUCE_PARITY.md](docs/JUCE_PARITY.md) tracks the gap
@@ -127,8 +127,8 @@ exists and what is planned.
 | [`manguebyte-pro-io`](crates/manguebyte-pro-io) | **GPLv3, opt-in.** ASIO drivers spoken to directly: listing from the registry, loading through COM on a single-threaded apartment of their own, channels, sample types, latencies, buffer sizes and rates, duplex streams on planar `f32` with every PCM sample type converted, driver resets followed by a restart off the audio thread, and a backend for the device manager, which can move a running engine from one driver to another. A fake driver in Rust tests it all without hardware. Not part of the facade, and no other crate depends on it: a program that uses it is under the GPLv3 (see [its README](crates/manguebyte-pro-io/README.md)) |
 | [`manguebyte-gfx`](crates/manguebyte-gfx) | 2D drawing on the CPU: paths, gradients, images, clips and layers recorded as a scene with an exact text dump; repaint limited to what changed, identical to a full repaint; text shaped and laid out with an embedded Inter subset |
 | [`manguebyte-ui`](crates/manguebyte-ui) | Widgets for plugin editors: a retained tree, row and column layout, theme tokens, label, knob, slider, toggle, meter and canvas, parameter edits as gestures, an accessibility description required of every widget, and a harness that drives it all in a unit test |
-| [`manguebyte-window`](crates/manguebyte-window) | Windows for plugin editors (a child of the host's window on Win32, and on X11, which no wrapper opens editors in yet) and for applications (on Win32 and X11, with their loop, timers, clipboard and drops; file dialogs on Win32 only), presenting only what changed, and a headless backend that lets a test drive a window on any system |
-| [`manguebyte-gui`](crates/manguebyte-gui) | The `Editor` a plugin returns for the CLAP and VST 3 wrappers to open: a widget tree in a child of the host's window, on Win32 so far, tested through both formats' real interfaces; Mangue Pluck's CLAP editor has been opened by hand in REAPER on Windows |
+| [`manguebyte-window`](crates/manguebyte-window) | Windows for plugin editors (a child of the host's window, on Win32 and on X11) and for applications (on Win32 and X11, with their loop, timers, clipboard and drops; file dialogs on Win32 only), presenting only what changed, and a headless backend that lets a test drive a window on any system |
+| [`manguebyte-gui`](crates/manguebyte-gui) | The `Editor` a plugin returns for the CLAP and VST 3 wrappers to open: a widget tree in a child of the host's window, on Win32 and X11 so far, tested through both formats' real interfaces; Mangue Pluck's CLAP editor has been opened by hand in REAPER on Windows |
 | [`manguebyte-sampler`](crates/manguebyte-sampler) | An SFZ sampler: parses SFZ instruments with inheritance, `#define` and `#include`, loads their samples from files or from memory, and plays them on the exact frame with velocity layers, round robin, release triggers, loops with crossfades, choke groups and voice stealing that fades. Builds for WebAssembly |
 | [`manguebyte-web`](crates/manguebyte-web) | An engine for the browser: parts that play a synth, drum kits, SFZ instruments or the instruments of `manguebyte-dsp` (guitars and basses, FM, an organ, an 808-style kit and bass, an acid bass, drum kits from an acoustic one to the 808, 909, 606 and CR-78 and genre kits, the polyphonic synthesiser and its 68 presets, mallets, bowed strings, winds and a choir) through a chain of effects (a tube among the drive's curves) and a master bus with a true-peak limiter, Aratu's Brazilian percussion on every drum kit, every kind and preset at one loudness (sampled instruments measured as they load), a scope and levels for every part, 32-byte event records that land on their exact frame, a shared-memory event ring, WebAssembly exports with no imports, an `AudioWorklet` and a demo page, and `bridge.js`, which plays the same music in a DAW through the Aratu Bridge plugin. The sound engine Aratu plays through |
 | [`manguebyte-standalone`](crates/manguebyte-standalone) | Runs a `Plugin` as an application: sound card out, MIDI keyboards in, a plugin's notes out to a MIDI port, microphone in for effects |
@@ -144,9 +144,10 @@ showed its title and knobs; working its knobs there, the VST 3 editors and
 Mangue Duck's are still to be tried. The window layer opens a view inside a
 host's view on macOS and an X11 child window on Linux ([ADR
 0028](docs/adr/0028-macos-and-x11-windows.md)), tested on real views and
-under `Xvfb`; no editor opens in them yet, and editors on those systems come
-after. On Linux it also makes application windows, tested there too, with no
-file dialogs yet. `cargo mangue` writes `.lv2` bundles and CI loads the examples'
+under `Xvfb`. On Linux the editors open in those X11 windows, tested under
+`Xvfb` through the framework's own host, not yet in a DAW; on macOS no editor
+opens in its view yet. On Linux the window layer also makes application
+windows, tested there too, with no file dialogs yet. `cargo mangue` writes `.lv2` bundles and CI loads the examples'
 with lilv, but no LV2 host but the framework's own has run one and
 `lv2lint`, which the Ubuntu archive does not carry, has not checked one;
 LV2 plugins have no editor, and the MIDI 1.0 they send on the notify
@@ -160,7 +161,8 @@ tested natively and in Node.js, not yet in a browser's audio thread under
 load. Also missing: the AUv3 and AAX formats; encoding Opus speech (SILK
 and hybrid frames; CELT is written); Universal MIDI Packet output on
 Windows; the editors of hosted LV2 and AU plugins, and those of hosted
-CLAP and VST 3 plugins on macOS and Linux (on Windows they open, in tests).
+CLAP and VST 3 plugins on macOS (on Windows, and on Linux under `Xvfb`,
+they open, in tests).
 Hosting Audio Units through AudioToolbox runs only in the macOS job of
 continuous integration, not yet against a vendor's unit.
 

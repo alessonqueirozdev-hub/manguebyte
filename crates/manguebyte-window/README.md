@@ -43,7 +43,9 @@ does. The X11 backend (parts 1 and 4) speaks to the server in pure Rust
 window, run on the host's loop and have no clipboard or drops yet. Its
 application windows run on `App::run` and have the clipboard, drops and an
 icon the program gives them (`Window::set_icon`), but no file dialogs yet.
-The plugin formats do not open editors with either child backend yet.
+The plugin formats open editors in the X11 child windows (ADR 0028, part
+3), tested under `Xvfb` with the framework's own host and not in a DAW; they
+do not open editors in the macOS view yet.
 
 ## Licence
 

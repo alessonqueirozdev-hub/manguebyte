@@ -263,10 +263,10 @@ validator on it as well as Steinberg's on the `.vst3`. JUCE's
 [`juce_add_plugin`](https://raw.githubusercontent.com/juce-framework/JUCE/master/docs/CMake%20API.md)
 accepts no CLAP format.
 
-**Limit.** Editors open in the host's window on Windows only, through
-`manguebyte-window`'s Win32 backend, which CI tests with real windows. On
-Linux that crate makes X11 child windows, tested under `Xvfb`, but no
-wrapper opens an editor in one yet; macOS windows are not there. By hand, one editor has been opened
+**Limit.** Editors open in the host's window on Windows and Linux, through
+`manguebyte-window`'s Win32 backend and its X11 one, which CI tests with real
+windows (on Linux under `Xvfb`, hosted by the framework's own host, never by
+a DAW and with no window manager); macOS windows are not there. By hand, one editor has been opened
 inside a DAW: Mangue Pluck's, as a CLAP in REAPER on Windows, where it
 showed its title and knobs; working its knobs there has not been tested.
 64-bit audio runs through the plugin's 32-bit path, in CLAP as in VST 3;
@@ -407,7 +407,7 @@ main thread. At most 4,096 events per call; the rest are counted. No
 modulation is sent to VST 3 plugins. Tested with the framework's own
 plugins and deliberately misbehaving test plugins, not yet with plugins
 from other vendors; the editors of hosted CLAP and VST 3 plugins open in
-tests on Windows only, and no LV2 or AU editor is hosted. Scanning lists CLAP and
+tests on Windows and, under `Xvfb`, on Linux, and no LV2 or AU editor is hosted. Scanning lists CLAP and
 VST 3 files out of process and LV2 bundles from their Turtle files, and has
 not met plugins from other vendors either.
 
@@ -685,13 +685,14 @@ JUCE has been in production for more than twenty years, and it shows. Today
 it has, and Manguebyte does not:
 
 - a complete GUI toolkit, with plugin editor windows on macOS and Linux as
-  well as Windows (Manguebyte's editors open on Windows only so far);
+  well as Windows (Manguebyte's editors open on Windows and Linux so far,
+  on Linux only under `Xvfb` tests);
 - the AUv3 and AAX plugin formats, and Audio Units checked in real hosts
   (Manguebyte's AUv2 wrapper has only its own tests and `auval` in CI);
 - the editors of hosted plugins on every system and in every format
   (Manguebyte hosts CLAP, VST 3, LV2 and Audio Unit plugins and scans for
-  them, but opens only CLAP and VST 3 editors, and only on Windows so
-  far);
+  them, but opens only CLAP and VST 3 editors, and only on Windows and
+  Linux so far);
 - SIMD wrappers and lookup tables among its DSP utilities;
 - iOS and Android (Manguebyte's audio and device crates are built for both
   in CI, but not run on a device);

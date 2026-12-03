@@ -36,9 +36,11 @@
 //!   [`App::run`], with the clipboard and drops through XDND. Neither has
 //!   a thread of its own. It presents with `PutImage`, speaks to the server
 //!   in pure Rust (neither libX11 nor libxcb), and takes its scale from
-//!   `Xft.dpi`. It has no file dialogs yet, its child windows have no
-//!   clipboard or drops, and the plugin formats and the interface glue do
-//!   not open editors with it yet (ADR 0028).
+//!   `Xft.dpi`. It has no file dialogs yet and its child windows have no
+//!   clipboard or drops. The interface glue opens editors in its child
+//!   windows, so the CLAP and VST 3 wrappers do in a host that gives the
+//!   editor a loop; this is tested under `Xvfb` with the framework's own
+//!   host, not in a DAW (ADR 0028).
 //! - **Headless** ([`Window::headless`], [`App::headless`], on every
 //!   system): no system window at all. A test drives it through
 //!   [`Headless`], which injects [`RawInput`], exposes, resizes, fires
