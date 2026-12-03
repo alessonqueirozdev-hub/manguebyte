@@ -195,7 +195,11 @@ is added.
   machine (Xfce with `xdg-desktop-portal-gtk`), with
   `examples/dialogs.rs`: the three dialogs opened modal and transient for
   the window, cancelling and Escape gave nothing, a typed path came back,
-  and a saved name got its extension. That says nothing for GNOME, KDE,
+  and a saved name got its extension. Later, with a private
+  `xdg-desktop-portal-gtk` under `Xvfb`, a filter of `wav` and `flac`
+  listed `kick.wav`, `SNARE.WAV`, `Hat.Wav` and `loop.flac` and hid
+  `notes.txt`: the GTK backend reads the bracketed patterns as the portal's
+  documentation suggests. That says nothing for GNOME, KDE,
   Flatpak or Snap. Caecilia's console has no file picker wired yet (only
   its Windows installer uses the dialogs), so it was not the program used.
 

@@ -2,7 +2,7 @@
 //! from it, one after the other, printing what the person chose.
 //!
 //! ```text
-//! cargo run -p manguebyte-window --example dialogs
+//! cargo run -p manguebyte-window --example dialogs [starting folder]
 //! ```
 //!
 //! This is for a person to run on their desktop: it opens real dialogs and
@@ -20,7 +20,11 @@ use manguebyte_window::{
 const START: TimerId = TimerId(1);
 
 fn show(cx: &WindowCx<'_>) {
-    let audio = FileDialog::new()
+    let mut audio = FileDialog::new();
+    if let Some(folder) = std::env::args_os().nth(1) {
+        audio = audio.in_folder(folder);
+    }
+    let audio = audio
         .with_title("Pick some audio")
         .with_filter("Audio", ["wav", "flac"])
         .with_filter("Everything", [""; 0])
