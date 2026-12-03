@@ -5,8 +5,9 @@
 //! as a child window does, and the application has one more for the
 //! clipboard. The loop waits on all their descriptors and on the nearest
 //! timer, and handles one thing at a time: a window's turn, the
-//! clipboard's requests, or one timer's tick. It starts no thread and keeps
-//! nothing in a static.
+//! clipboard's requests, or one timer's tick. It also keeps the file dialogs
+//! that were ended before the desktop portal named them, until it does and
+//! they can be closed. It starts no thread and keeps nothing in a static.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -18,6 +19,7 @@ use manguebyte_plugin::editor::LoopToken;
 use rustix::event::{PollFd, PollFlags};
 
 use super::clipboard::Clipboard;
+use super::dialog::{AT_EXIT, Request};
 use super::refused;
 use super::wait::wait;
 use crate::window::{Inner, Platform, WindowError};
@@ -110,6 +112,9 @@ enum Ready {
     Window(Weak<Inner>),
     Clipboard,
     Timer(LoopToken),
+    /// The portal said something about a dialog being closed, or its time
+    /// is up.
+    Closing,
 }
 
 /// The X11 side of an application.
@@ -118,6 +123,9 @@ pub(crate) struct X11App {
     pub(super) timers: Rc<Timers>,
     /// What the last wait found, still to be done.
     ready: RefCell<VecDeque<Ready>>,
+    /// File dialogs ended before the portal named them, each with its own
+    /// connection to the bus: they are closed when it does.
+    closing: RefCell<Vec<Request>>,
 }
 
 impl X11App {
@@ -127,6 +135,7 @@ impl X11App {
             clipboard: Rc::new(Clipboard::new()?),
             timers: Rc::default(),
             ready: RefCell::new(VecDeque::new()),
+            closing: RefCell::new(Vec::new()),
         })
     }
 
@@ -138,6 +147,66 @@ impl X11App {
     /// Stops a timer of the application.
     pub(crate) fn cancel(&self, token: LoopToken) {
         self.timers.cancel(token);
+    }
+
+    /// Closes a file dialog whose window went, or whose application is
+    /// quitting. If the portal has not named its request yet, the dialog may
+    /// still come up: it is kept until the portal names it, and closed then.
+    pub(super) fn close_dialog(&self, request: Request) {
+        if let Some(request) = request.cancel() {
+            self.closing.borrow_mut().push(request);
+        }
+    }
+
+    /// How many dialogs wait for the portal to name them, to be closed.
+    #[cfg(test)]
+    pub(super) fn dialogs_closing(&self) -> usize {
+        self.closing.borrow().len()
+    }
+
+    /// Closes what dialogs it can of those the portal had not named.
+    fn settle_dialogs(&self) {
+        self.closing
+            .borrow_mut()
+            .retain_mut(|request| !request.settle());
+    }
+
+    /// At the end of [`App::run`](crate::App::run): waits a moment for the
+    /// portal to name the dialogs still to be closed, and closes them. What
+    /// it has not named by then is dropped with its connection: the portal
+    /// is left to see its caller leave the bus.
+    pub(crate) fn finish_dialogs(&self) {
+        let limit = Instant::now() + AT_EXIT;
+        loop {
+            self.settle_dialogs();
+            let closing = self.closing.borrow();
+            if closing.is_empty() {
+                return;
+            }
+            let now = Instant::now();
+            let due = closing
+                .iter()
+                .filter_map(Request::until)
+                .chain([limit])
+                .min()
+                .unwrap_or(limit);
+            if now >= limit {
+                drop(closing);
+                self.closing.borrow_mut().clear();
+                return;
+            }
+            let fds: Vec<BorrowedFd<'_>> = closing.iter().map(Request::descriptor).collect();
+            let mut descriptors: Vec<PollFd<'_>> = fds
+                .iter()
+                .map(|fd| PollFd::new(fd, PollFlags::IN))
+                .collect();
+            if !wait(&mut descriptors, Some(due.saturating_duration_since(now))) {
+                drop(descriptors);
+                drop(closing);
+                self.closing.borrow_mut().clear();
+                return;
+            }
+        }
     }
 
     /// Does the next thing there is to do for `windows`, the application's,
@@ -170,6 +239,7 @@ impl X11App {
             }
             Some(Ready::Clipboard) => self.clipboard.pump(),
             Some(Ready::Timer(token)) => self.timers.run(token),
+            Some(Ready::Closing) => self.settle_dialogs(),
             // The wait ended with nothing to do: the caller steps again.
             None => {}
         }
@@ -184,6 +254,8 @@ impl X11App {
         extra: Option<BorrowedFd<'_>>,
         until: Option<Instant>,
     ) -> Result<(), WindowError> {
+        let closing = self.closing.borrow();
+        let closing_fds: Vec<BorrowedFd<'_>> = closing.iter().map(Request::descriptor).collect();
         let mut watched = Vec::new();
         let mut descriptors = Vec::new();
         for inner in windows {
@@ -201,10 +273,17 @@ impl X11App {
             descriptors.push(PollFd::new(descriptor, PollFlags::IN));
         }
         let own = descriptors.len();
+        for fd in &closing_fds {
+            descriptors.push(PollFd::new(fd, PollFlags::IN));
+        }
         if let Some(descriptor) = &extra {
             descriptors.push(PollFd::new(descriptor, PollFlags::IN));
         }
-        let due = [self.timers.next_due(), until].into_iter().flatten().min();
+        let closing_due = closing.iter().filter_map(Request::until).min();
+        let due = [self.timers.next_due(), until, closing_due]
+            .into_iter()
+            .flatten()
+            .min();
         if descriptors.is_empty() && due.is_none() {
             // Nothing could ever end the wait.
             return Err(refused("waiting for the X server"));
@@ -213,6 +292,7 @@ impl X11App {
         if !wait(&mut descriptors, left) {
             return Err(refused("poll"));
         }
+        let now = Instant::now();
         let mut ready = self.ready.borrow_mut();
         for (what, descriptor) in watched.into_iter().zip(&descriptors[..own]) {
             // Anything said, a hang-up or an error included: the turn finds
@@ -221,12 +301,13 @@ impl X11App {
                 ready.push_back(what);
             }
         }
-        ready.extend(
-            self.timers
-                .due(Instant::now())
-                .into_iter()
-                .map(Ready::Timer),
-        );
+        let said = descriptors[own..own + closing.len()]
+            .iter()
+            .any(|descriptor| !descriptor.revents().is_empty());
+        if said || closing_due.is_some_and(|due| due <= now) {
+            ready.push_back(Ready::Closing);
+        }
+        ready.extend(self.timers.due(now).into_iter().map(Ready::Timer));
         Ok(())
     }
 }

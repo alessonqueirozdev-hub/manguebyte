@@ -19,11 +19,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rustix::event::{PollFd, PollFlags};
 use x11rb::CURRENT_TIME;
 use x11rb::protocol::xproto::ConnectionExt as _;
 
-use super::wait::wait;
 use super::{EVENTS_PER_TURN, X11Platform, refused};
 use crate::dbus::connection::{BusError, Connection, Endpoint};
 use crate::dbus::message::{Kind, Message, NO_REPLY_EXPECTED};
@@ -45,9 +43,9 @@ const BUS_PATH: &str = "/org/freedesktop/DBus";
 /// limit.
 const ANSWER: Duration = Duration::from_secs(25);
 
-/// How long a request being closed waits for the portal to say which
-/// request it is.
-const CLOSING: Duration = Duration::from_secs(1);
+/// How long the end of `App::run` waits, at most, for the portal to name
+/// the requests still to be closed.
+pub(super) const AT_EXIT: Duration = Duration::from_secs(5);
 
 /// The version of the file chooser's interface that picks folders.
 const FOLDERS_SINCE: u32 = 3;
@@ -542,31 +540,50 @@ impl Request {
     }
 
     /// Closes the dialog, as when its window goes: the portal is told, and
-    /// no answer is wanted. It waits a moment for the request to have a
-    /// name, if it has none yet.
-    pub(super) fn cancel(&mut self) {
-        let limit = Instant::now() + CLOSING;
-        while matches!(self.state, State::Opening(_)) && Instant::now() < limit {
-            // Any answer ends it: the dialog is gone either way.
-            if !matches!(self.poll(), Ok(Poll::Pending)) {
-                break;
+    /// no answer is wanted. A request the portal has not named yet cannot be
+    /// closed yet, and its dialog may still come up: it is given back, to be
+    /// kept, with its connection, until the portal names it
+    /// ([`Request::settle`]).
+    pub(super) fn cancel(mut self) -> Option<Request> {
+        match self.state {
+            // `OpenFile` has been asked: the dialog may be on its way.
+            State::Opening(_) => (!self.settle()).then_some(self),
+            State::Waiting => {
+                self.close();
+                None
             }
-            let left = limit.saturating_duration_since(Instant::now());
-            let descriptor = self.connection.descriptor();
-            let mut fds = [PollFd::new(&descriptor, PollFlags::IN)];
-            if !wait(&mut fds, Some(left)) {
-                break;
-            }
+            // Nothing was asked of the file chooser yet, or it answered.
+            State::Version(_) | State::Done => None,
         }
-        if let (Some(owner), Some(handle)) = (self.owner.clone(), self.handle.clone()) {
-            if !matches!(self.state, State::Done) {
-                let serial = self.connection.next_serial();
-                let mut close =
-                    Message::call(serial, &owner, &handle, REQUEST, "Close", Vec::new());
-                close.flags = NO_REPLY_EXPECTED;
-                // The bus may be gone: nothing is left to do about it.
-                let _ = self.connection.send(&close);
+    }
+
+    /// For a request being closed: reads what the bus has said, and closes
+    /// the dialog once the portal has named it. True when nothing is left to
+    /// do.
+    pub(super) fn settle(&mut self) -> bool {
+        match self.poll() {
+            Ok(Poll::Pending) if matches!(self.state, State::Opening(_)) => false,
+            Ok(Poll::Pending) => {
+                self.close();
+                true
             }
+            // Answered already, refused, or not named in time (then the bus
+            // itself has given up on the call): the dialog is gone either
+            // way.
+            Ok(Poll::Done(_)) | Err(_) => true,
+        }
+    }
+
+    /// Asks the portal to close the request it named.
+    fn close(&mut self) {
+        if let (Some(owner), Some(handle), State::Waiting) =
+            (self.owner.clone(), self.handle.clone(), &self.state)
+        {
+            let serial = self.connection.next_serial();
+            let mut close = Message::call(serial, &owner, &handle, REQUEST, "Close", Vec::new());
+            close.flags = NO_REPLY_EXPECTED;
+            // The bus may be gone: nothing is left to do about it.
+            let _ = self.connection.send(&close);
         }
         self.state = State::Done;
     }
@@ -649,9 +666,9 @@ impl X11Platform {
         let x11 = app
             .x11()
             .ok_or_else(|| refused("finding the application"))?;
-        let mut request = Request::start(session_bus(), kind, dialog, window)?;
+        let request = Request::start(session_bus(), kind, dialog, window)?;
         let modal = Modal::enter(self, inner);
-        let result = self.wait_for_answer(inner, app, x11, &mut request);
+        let result = self.wait_for_answer(inner, app, x11, request);
         // Input that came while the dialog was open may still wait, read or
         // not, when the answer is read: it is dropped while the window is
         // still disabled, so that no click, key or close request meant for
@@ -662,26 +679,27 @@ impl X11Platform {
     }
 
     /// Runs the loop until the request has an answer, or the window or
-    /// application ends it.
+    /// application ends it. A request ended before the portal has named it
+    /// goes to the application, which closes it when the portal does.
     fn wait_for_answer(
         &self,
         inner: &Inner,
         app: &crate::app::AppInner,
         x11: &super::app::X11App,
-        request: &mut Request,
+        mut request: Request,
     ) -> Result<Option<Vec<PathBuf>>, WindowError> {
         loop {
             // The window was closed, or the application asked to quit:
             // the dialog goes with them.
             if !inner.is_open() || app.quitting() {
-                request.cancel();
+                x11.close_dialog(request);
                 return Ok(None);
             }
             match request.poll() {
                 Ok(Poll::Done(paths)) => return Ok(paths),
                 Ok(Poll::Pending) => {}
                 Err(why) => {
-                    request.cancel();
+                    x11.close_dialog(request);
                     return Err(why);
                 }
             }
@@ -694,7 +712,7 @@ impl X11Platform {
             let waited = x11.pump(&windows, Some(request.descriptor()), request.until());
             drop(windows);
             if let Err(why) = waited {
-                request.cancel();
+                x11.close_dialog(request);
                 return Err(why);
             }
         }

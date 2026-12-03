@@ -154,7 +154,9 @@ of a run no budget touched.
   `x11:<xid>` as the parent. The call is modal as Win32's is: it runs the
   application's loop until the person answers, so timers and other windows
   go on, and the window takes no pointer input meanwhile; closing the
-  window or asking the application to quit closes the dialog. Escape and
+  window or asking the application to quit closes the dialog (one the
+  portal has not named yet is closed when it does, by the application's
+  loop; the end of `App::run` waits 5 s at most for that). Escape and
   closing the dialog are a cancel. The portal is spoken to by a small D-Bus
   client of the crate's own (the alternatives, among them `zbus`, are in the
   ADR): no new dependency, no thread, no static. Where there is no session

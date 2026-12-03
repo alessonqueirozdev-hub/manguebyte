@@ -149,7 +149,13 @@ is added.
    window takes no pointer, key, close request or drag, as a disabled window
    on Win32 takes none. The loop also waits on the connection's descriptor. If the owner window is closed
    or the application asked to quit, the dialog is closed (the portal's
-   `Request.Close`) and the call returns "nothing chosen".
+   `Request.Close`) and the call returns "nothing chosen". The call does not
+   wait for the portal to name the request if it has not yet (a portal
+   being started may take seconds): the request, with its own connection,
+   goes to the application, whose loop sends the `Close` when the portal
+   names it, or drops it when the portal answers or its 25 seconds are up.
+   `App::run` waits at most 5 seconds for such requests before it returns;
+   after that the portal is left to see its caller leave the bus.
 4. **Plugins in hosts.** A child window inside a host's window has no loop
    of its own to run and the host's is not ours to run: waiting for the
    dialog in the call would stop the host's interface (and every other
@@ -185,7 +191,8 @@ is added.
   tests under `Xvfb` that open an application window and show dialogs
   through the real loop: the application's timers tick while one is open,
   the parent is the window, cancelling gives nothing, no portal gives the
-  error, closing the window or asking to quit closes the dialog, and a
+  error, closing the window or asking to quit closes the dialog (also when
+  the portal names the request 1.5 seconds after the call), and a
   press sent to the window while a dialog is open is dropped (a press after
   it is not). They need `dbus-daemon`: the `Window probe (X11)` job sets
   `MANGUEBYTE_REQUIRE_DBUS` and fails if it is missing; elsewhere those

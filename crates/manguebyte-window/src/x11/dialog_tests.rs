@@ -11,8 +11,11 @@ use std::path::PathBuf;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags};
+
 use super::*;
 use crate::dbus::message::Message;
+use crate::x11::wait::wait;
 
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -876,28 +879,46 @@ fn cancelling_closes_the_portals_request() {
         assert!(Instant::now() < end);
         std::thread::sleep(Duration::from_millis(5));
     }
-    request.cancel();
-    drop(request);
+    // Closed at once: nothing is left to wait for.
+    assert!(request.cancel().is_none());
     finished(thread);
+}
+
+/// Polls a request being closed until nothing is left to do.
+fn settle(request: &mut Request) {
+    let end = Instant::now() + LIMIT;
+    while !request.settle() {
+        assert!(Instant::now() < end, "the request was never closed");
+        let descriptor = request.descriptor();
+        let mut fds = [PollFd::new(&descriptor, PollFlags::IN)];
+        assert!(wait(&mut fds, Some(Duration::from_millis(50))));
+    }
 }
 
 #[test]
 // Sockets, threads, processes or files, which Miri's isolation refuses.
 #[cfg_attr(miri, ignore)]
-fn cancelling_before_the_request_has_a_path_waits_for_it() {
-    let (endpoint, thread) = fake(|portal| {
+fn a_request_cancelled_before_the_portal_names_it_is_closed_when_it_does() {
+    // A slow portal: it names the request only once the client has given up
+    // waiting, longer after the call than any fixed wait would allow for.
+    let (cancelled, told) = std::sync::mpsc::channel::<()>();
+    let (endpoint, thread) = fake(move |portal| {
         portal.version(4);
         let call = portal.call();
+        assert_eq!(call.member.as_deref(), Some("OpenFile"));
         let token = call.body[2]
             .lookup("handle_token")
             .and_then(Value::as_str)
             .expect("a token");
         let handle = format!("/org/freedesktop/portal/desktop/request/1_42/{token}");
-        std::thread::sleep(Duration::from_millis(100));
+        told.recv_timeout(LIMIT).expect("the client cancelled");
+        std::thread::sleep(Duration::from_millis(1500));
         portal.reply(&call, PORTAL_NAME, vec![Value::Path(handle.clone())]);
         let close = portal.read().expect("the request is closed");
         assert_eq!(close.member.as_deref(), Some("Close"));
         assert_eq!(close.path.as_deref(), Some(handle.as_str()));
+        assert_eq!(close.destination.as_deref(), Some(PORTAL_NAME));
+        assert_eq!(close.flags & 1, 1, "no reply is expected");
     });
     let mut request =
         Request::start(endpoint, DialogKind::OpenFiles, &FileDialog::new(), 1).expect("starts");
@@ -907,7 +928,87 @@ fn cancelling_before_the_request_has_a_path_waits_for_it() {
         assert!(Instant::now() < end);
         std::thread::sleep(Duration::from_millis(5));
     }
-    request.cancel();
+    // Not closed yet, and the cancel did not wait for the portal.
+    let asked = Instant::now();
+    let mut request = request.cancel().expect("kept until the portal names it");
+    assert!(asked.elapsed() < Duration::from_millis(500));
+    cancelled.send(()).expect("the portal waits");
+    settle(&mut request);
+    drop(request);
+    finished(thread);
+}
+
+#[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
+fn a_request_cancelled_before_the_chooser_was_asked_asks_nothing() {
+    let (endpoint, thread) = fake(|portal| {
+        // The version question is never answered; the client goes.
+        let get = portal.call();
+        assert_eq!(get.member.as_deref(), Some("Get"));
+        assert!(portal.read().is_none(), "nothing more is asked");
+    });
+    let request =
+        Request::start(endpoint, DialogKind::OpenFiles, &FileDialog::new(), 1).expect("starts");
+    assert!(request.cancel().is_none());
+    finished(thread);
+}
+
+#[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
+fn a_request_being_closed_that_is_answered_meanwhile_needs_no_close() {
+    let (cancelled, told) = std::sync::mpsc::channel::<()>();
+    let (endpoint, thread) = fake(move |portal| {
+        portal.version(4);
+        let call = portal.call();
+        let token = call.body[2]
+            .lookup("handle_token")
+            .and_then(Value::as_str)
+            .expect("a token");
+        let handle = format!("/org/freedesktop/portal/desktop/request/1_42/{token}");
+        told.recv_timeout(LIMIT).expect("the client cancelled");
+        // The answer before the path, as a portal may send them.
+        portal.response(PORTAL_NAME, &handle, 1, &[]);
+        portal.reply(&call, PORTAL_NAME, vec![Value::Path(handle)]);
+        assert!(portal.read().is_none(), "no Close for an answered request");
+    });
+    let mut request =
+        Request::start(endpoint, DialogKind::OpenFiles, &FileDialog::new(), 1).expect("starts");
+    let end = Instant::now() + LIMIT;
+    while !matches!(request.state, State::Opening(_)) {
+        assert!(matches!(request.poll(), Ok(Poll::Pending)));
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut request = request.cancel().expect("kept until the portal names it");
+    cancelled.send(()).expect("the portal waits");
+    settle(&mut request);
+    drop(request);
+    finished(thread);
+}
+
+#[test]
+// Sockets, threads, processes or files, which Miri's isolation refuses.
+#[cfg_attr(miri, ignore)]
+fn a_request_being_closed_gives_up_when_its_time_is_up() {
+    let (endpoint, thread) = fake(|portal| {
+        portal.version(4);
+        let _call = portal.call();
+        // Never named; the client gives up and goes.
+        assert!(portal.read().is_none());
+    });
+    let mut request =
+        Request::start(endpoint, DialogKind::OpenFiles, &FileDialog::new(), 1).expect("starts");
+    let end = Instant::now() + LIMIT;
+    while !matches!(request.state, State::Opening(_)) {
+        assert!(matches!(request.poll(), Ok(Poll::Pending)));
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut request = request.cancel().expect("kept until the portal names it");
+    request.until = Some(Instant::now() - Duration::from_millis(1));
+    assert!(request.settle(), "nothing more to wait for");
     drop(request);
     finished(thread);
 }
@@ -1120,6 +1221,14 @@ impl Service {
     /// Answers the version question, and the dialog's call with the path
     /// the portal gives a request; returns the call and the path.
     fn open(&mut self, version: u32) -> (Message, String) {
+        let (call, handle) = self.asked(version);
+        self.reply(&call, vec![Value::Path(handle.clone())]);
+        (call, handle)
+    }
+
+    /// Answers the version question and takes the dialog's call, without
+    /// answering it; returns the call and the path it is to get.
+    fn asked(&mut self, version: u32) -> (Message, String) {
         let get = self.call();
         assert_eq!(get.member.as_deref(), Some("Get"));
         self.reply(&get, vec![Value::variant(Value::UInt32(version))]);
@@ -1137,7 +1246,6 @@ impl Service {
             .trim_start_matches(':')
             .replace('.', "_");
         let handle = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
-        self.reply(&call, vec![Value::Path(handle.clone())]);
         (call, handle)
     }
 
@@ -1257,11 +1365,10 @@ fn a_real_bus_tells_the_portal_when_the_dialog_is_cancelled() {
         assert!(Instant::now() < end);
         std::thread::sleep(Duration::from_millis(5));
     }
-    request.cancel();
+    assert!(request.cancel().is_none());
     let (handle, close) = thread.join().expect("the portal's script");
     assert_eq!(close.member.as_deref(), Some("Close"));
     assert_eq!(close.path.as_deref(), Some(handle.as_str()));
-    drop(request);
 }
 
 // ---------------------------------------------------------------------------
@@ -1773,4 +1880,97 @@ fn input_waiting_when_the_answer_comes_is_dropped_with_the_dialog() {
     // dialog, which is the race; with it, it does not.
     assert_eq!(pending_press(&bus, false), 1);
     assert_eq!(pending_press(&bus, true), 0);
+}
+
+/// A portal slow to name the request: it takes the dialog's call, says so on
+/// `asked`, and names the request only a while after `go`, longer than any
+/// fixed wait for it would allow. Gives back the path and the next call,
+/// which should be the close.
+fn slow_portal(
+    bus: &Daemon,
+    asked: std::sync::mpsc::Sender<()>,
+    go: Option<std::sync::mpsc::Receiver<()>>,
+) -> JoinHandle<(String, Message)> {
+    portal(&bus.address, move |portal| {
+        let (call, handle) = portal.asked(4);
+        asked.send(()).expect("the test waits");
+        if let Some(go) = go {
+            go.recv_timeout(LIMIT).expect("the test goes on");
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        portal.reply(&call, vec![Value::Path(handle.clone())]);
+        (handle, portal.call())
+    })
+}
+
+#[test]
+#[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
+fn the_application_closes_a_dialog_the_portal_names_late() {
+    let _server = x_server();
+    let Some(bus) = daemon(false) else { return };
+    let (asked, was_asked) = std::sync::mpsc::channel();
+    let (go, gone) = std::sync::mpsc::channel();
+    let thread = slow_portal(&bus, asked, Some(gone));
+    let x11 = super::super::app::X11App::new().expect("an X server");
+    let ticks = Rc::new(Cell::new(0u32));
+    let token = {
+        let ticks = Rc::clone(&ticks);
+        x11.every(10, move || ticks.set(ticks.get() + 1))
+    };
+    let mut request = Request::start(
+        Endpoint::Address(bus.address.clone()),
+        DialogKind::OpenFiles,
+        &FileDialog::new(),
+        1,
+    )
+    .expect("starts");
+    let end = Instant::now() + LIMIT;
+    while !matches!(request.state, State::Opening(_)) {
+        assert!(matches!(request.poll(), Ok(Poll::Pending)));
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    was_asked.recv_timeout(LIMIT).expect("the portal was asked");
+    // The window went: the dialog is the application's to close, and the
+    // call that closed it did not wait.
+    let asked_at = Instant::now();
+    x11.close_dialog(request);
+    assert!(asked_at.elapsed() < Duration::from_millis(500));
+    assert_eq!(x11.dialogs_closing(), 1);
+    go.send(()).expect("the portal waits");
+    while x11.dialogs_closing() > 0 {
+        assert!(Instant::now() < end, "the dialog was never closed");
+        x11.pump(&[], None, None).expect("the loop");
+    }
+    let (handle, close) = thread.join().expect("the portal's script");
+    assert_eq!(close.member.as_deref(), Some("Close"));
+    assert_eq!(close.path.as_deref(), Some(handle.as_str()));
+    // The application's timer went on meanwhile, every 10 ms for 1.5 s.
+    assert!(ticks.get() >= 50, "{} ticks", ticks.get());
+    x11.cancel(token);
+}
+
+#[test]
+#[ignore = "needs an X server; the Window probe (X11) job runs it under xvfb-run"]
+fn quitting_before_the_portal_names_the_dialog_still_closes_it() {
+    let _server = x_server();
+    let Some(bus) = daemon(false) else { return };
+    let (asked, was_asked) = std::sync::mpsc::channel();
+    let thread = slow_portal(&bus, asked, None);
+    let outcome = scenario(
+        &bus,
+        |cx| cx.open_files(&FileDialog::new()),
+        true,
+        move |app, _, shared| {
+            if shared.phase.get() == 1 && was_asked.try_recv().is_ok() {
+                app.quit();
+            }
+        },
+    );
+    // The run waited for the portal before it returned.
+    let (handle, close) = thread.join().expect("the portal's script");
+    assert_eq!(close.member.as_deref(), Some("Close"));
+    assert_eq!(close.path.as_deref(), Some(handle.as_str()));
+    assert_eq!(*outcome.shared.result.borrow(), Some(Ok(None)));
+    assert_eq!(outcome.end, Ok(RunEnd::Quit));
 }

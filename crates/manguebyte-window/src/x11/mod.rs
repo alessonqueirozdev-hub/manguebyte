@@ -125,7 +125,9 @@
 //! keys, and files or text being dragged over it, which are refused). Escape and
 //! closing the dialog are a cancel. If the window is closed, or the
 //! application asked to quit, the dialog is closed with them and the call
-//! returns `None`. A child window cannot wait without stopping its host's
+//! returns `None` at once; if the portal has not named the request yet, the
+//! application keeps it and closes it when the portal does (the end of
+//! `App::run` waits at most 5 s for that). A child window cannot wait without stopping its host's
 //! loop, so its dialogs are [`WindowError::Unavailable`].
 //!
 //! # What it does to the process, and what it does not
@@ -136,7 +138,8 @@
 //! `HOME` to connect; an application window also reads the program's file
 //! name and, for a drop, the machine's name, and to show a file dialog
 //! `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR`. A dialog connects to
-//! the session bus for as long as it is open, and nothing more is kept.
+//! the session bus for as long as it is open (or, closed before the portal
+//! named it, until the portal does), and nothing more is kept.
 //! On the server it selects
 //! `PropertyNotify` on the root
 //! window and turns on XKB's detectable auto-repeat, both for its own

@@ -629,7 +629,10 @@ impl App {
     /// windows and of its clipboard, and on their timers: no other window of
     /// the thread, and nothing of another application, is served by it. A
     /// headless application runs the steps a test posted, in order, and
-    /// returns [`RunEnd::Idle`] when there are no more.
+    /// returns [`RunEnd::Idle`] when there are no more. On X11, a file
+    /// dialog closed before the desktop portal named its request is closed
+    /// when the portal does, and before returning `run` waits at most 5
+    /// seconds for that.
     ///
     /// # Errors
     ///
@@ -642,6 +645,19 @@ impl App {
             return Err(WindowError::Busy);
         }
         let _running = Running(&inner.running);
+        let end = self.turns();
+        // File dialogs ended while the portal had not named them yet are
+        // closed once it does, waiting a moment for it at most.
+        #[cfg(target_os = "linux")]
+        if let AppBackend::X11(x11) = &inner.backend {
+            x11.finish_dialogs();
+        }
+        end
+    }
+
+    /// The loop of [`run`](Self::run).
+    fn turns(&self) -> Result<RunEnd, WindowError> {
+        let inner = &self.inner;
         loop {
             if inner.quit.replace(false) {
                 return Ok(RunEnd::Quit);
