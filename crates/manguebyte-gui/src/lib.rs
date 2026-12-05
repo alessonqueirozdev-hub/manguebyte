@@ -68,9 +68,9 @@
 //!
 //! # Windows
 //!
-//! Inside a host, an editor opens in a Win32 window on Windows and in an
-//! X11 window on Linux (ADR 0028). Asked to open in any other kind of
-//! window, it says it does not support it
+//! Inside a host, an editor opens in a Win32 window on Windows, in an
+//! `NSView` on macOS and in an X11 window on Linux (ADR 0028). Asked to open
+//! in any other kind of window, it says it does not support it
 //! ([`EditorSpec::supports`](manguebyte_plugin::editor::EditorSpec::supports))
 //! and refuses with
 //! [`EditorError::Unsupported`](manguebyte_plugin::editor::EditorError::Unsupported).
@@ -85,6 +85,13 @@
 //! where it only watches descriptors. What the X11 window does and does not
 //! do yet (no clipboard, no drops, no dead keys or input methods) is
 //! `manguebyte-window`'s, and so the editor's.
+//!
+//! An editor on macOS is a view inside the host's view, on the host's main
+//! thread and run loop, with timers of its own. Its size is in points, as
+//! CLAP and VST 3 count there: the host is never asked for another size
+//! when the backing scale factor changes, and a scale the host gives is
+//! refused. The view has no clipboard, drops or file dialogs yet, which is
+//! `manguebyte-window`'s too.
 //!
 //! # Application windows
 //!

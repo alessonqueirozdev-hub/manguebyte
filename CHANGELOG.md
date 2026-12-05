@@ -19,8 +19,8 @@ break the API.
   handler does not use, and a mouse button past the middle one, goes on up
   the responder chain. The view's class is named after the binary, so two
   plugins in one process do not share it.
-  Not on macOS yet: editors in hosts (`manguebyte-gui` still refuses a Cocoa
-  parent), application windows, the clipboard, file dialogs and drops. The
+  Not on macOS yet: application windows, the clipboard, file dialogs and
+  drops (editors in hosts are below). The
   `Window probe (macOS)` CI job tests it on real views, by drawing them into
   bitmaps and sending them events (`crates/manguebyte-window/tests/macos.rs`),
   at the runner's backing scale factor of 1 and in a test window that says its
@@ -205,6 +205,47 @@ of a run no budget touched.
   third-party host (no DAW was available), no window manager, no XEmbed, and
   no desktop's X server or XWayland; see [TECH_DEBT](docs/TECH_DEBT.md) items
   95 and 124.
+
+### Plugin editors in hosts on macOS
+
+- The editors of plugins made with the framework open inside a host's
+  `NSView`, in CLAP (`gui` with `CLAP_WINDOW_API_COCOA`) and in VST 3
+  (`IPlugView` with `kPlatformTypeNSView`), as they do in Win32 and X11
+  windows ([ADR 0028](docs/adr/0028-macos-and-x11-windows.md), part 3, macOS
+  half). `manguebyte_gui::Editor` now supports `WindowApi::Cocoa` on macOS.
+  Its view runs on the host's main thread and run loop, with timers of its
+  own; nothing was needed in the two wrappers, which already passed the view
+  on and kept sizes in points.
+- An editor in a view counts its size in points, as CLAP and VST 3 do there:
+  the host sees the editor's logical size, the view is that many points and
+  as many more device pixels as the backing scale factor says, and a new
+  backing scale factor changes the picture, not the size. A scale given by
+  the host is refused (`OpenEditor::set_scale` answers false); the wrappers
+  already refused it before it reached the editor.
+- `manguebyte-host` opens hosted CLAP and VST 3 editors in an application's
+  `NSView` through the same `open_editor`, `set_editor_size`,
+  `set_editor_scale`, `close_editor` and `pump` as elsewhere; nothing in its
+  API changed.
+- `manguebyte_window::macos::testing::Host` reads the views inside its view
+  that another binary made (`child_frames`, `child_is_hidden`,
+  `child_pixels`) and sends them the primary button through the window
+  (`child_mouse`), for tests of hosted editors.
+- Tested on every pull request on CI's macOS runner, in the `Test (macos-latest)`
+  and `Window probe (macOS)` jobs (`crates/manguebyte-host/tests/macos_editors.rs`):
+  the example plugins' libraries, hosted through CLAP and through VST 3, open
+  their editors at the top-left corner of a window's view, at their size in
+  points; the view drawn into a bitmap is, for Mangue Duck, exactly what the
+  same editor draws without a window, at the runner's backing scale factor of
+  1 and in a window that says its factor is 2, where the view is twice as
+  many device pixels; a drag sent through the window reaches the host as a
+  gesture and the hosted processor, at both factors; a scale from the host
+  and another size for these fixed editors change nothing; an editor closes
+  and opens twenty times leaving no view or timer; the editor of a dropped
+  plugin and of a parent view destroyed under it go cleanly; and two plugin
+  binaries in one process draw and edit on their own. **Not tried:** no
+  Retina display, no change of the backing scale factor while an editor is
+  open, no resizable editor, no third-party host or DAW; see
+  [TECH_DEBT](docs/TECH_DEBT.md) items 95, 125 and 130.
 
 ### Devices
 

@@ -543,7 +543,7 @@ jobs:
   window-probe-macos:
     name: Window probe (macOS)
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -559,6 +559,17 @@ jobs:
       # into one process (ADR 0028, decision 5). A runner that shows no
       # window fails the job.
       - run: cargo test -p manguebyte-window
+      # The framework's own editors, hosted through CLAP and VST 3 by
+      # `manguebyte-host` in a window's view (ADR 0028, part 3): their views
+      # drawn into bitmaps at the runner's backing scale factor and at 2, a
+      # drag sent through the window and followed to the hosted processor,
+      # editors opened and closed many times, a parent destroyed under one,
+      # and two plugin binaries in one process. The test has no harness, so
+      # that AppKit runs on the first thread. `Test (macos-latest)` runs it
+      # too, among the rest; here its code is linted on the one system that
+      # compiles it.
+      - run: cargo clippy -p manguebyte-gui -p manguebyte-host --all-targets
+      - run: cargo test -p manguebyte-host --test macos_editors
   window-probe-x11:
     name: Window probe (X11)
     runs-on: ubuntu-latest

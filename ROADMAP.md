@@ -429,8 +429,8 @@ our own, and nothing claimed before its test exists.
   child windows inside a host's window on Win32, on X11 (driven by the
   host's loop, with no thread of their own) and on macOS (an `NSView` in
   the host's view), and a headless backend for tests; the glue that opens
-  an editor in them (`manguebyte-gui`) on Win32 and X11, with two plugin
-  binaries' editors open in one process on each. Application windows with
+  an editor in them (`manguebyte-gui`) on Win32, X11 and macOS, with two
+  plugin binaries' editors open in one process on each. Application windows with
   their loop, timers, close requests, size limits, the clipboard, files
   dropped from other programs onto widgets, and the open, folder and save
   dialogs ([ADR 0010](docs/adr/0010-application-windows.md)) on Win32 and
@@ -441,16 +441,16 @@ our own, and nothing claimed before its test exists.
   runner by drawing views into bitmaps and sending them events. By hand:
   the Linux dialogs once, on Xfce; on Windows, showing the dialogs and a
   real drag from the file manager are left to a person, and no such run is
-  recorded. Not done: an editor in a macOS view, application windows on
-  macOS, the clipboard, drops and dialogs in X11 child windows, Wayland
-  without XWayland ([TECH_DEBT](docs/TECH_DEBT.md) items 97, 124, 125, 127
-  and 128)
+  recorded. Not done: application windows on macOS, the clipboard, drops
+  and dialogs in X11 child windows and macOS views, an editor in a macOS
+  view on a Retina display or in a DAW, Wayland without XWayland
+  ([TECH_DEBT](docs/TECH_DEBT.md) items 97, 124, 125, 127, 128 and 130)
 - 🚧 Editors for the example plugins: Mangue Duck's (knobs, a bypass switch
   and a gain-reduction meter) and Mangue Pluck's (a knob for each
   parameter), tested headless, in real Win32 windows, and in X11 windows
-  under `Xvfb` hosted through CLAP and VST 3 (Mangue Duck's pixels read
-  back equal to what it draws without a window, a drag injected reaching
-  the hosted processor). Mangue Pluck's
+  under `Xvfb` and views on CI's macOS runner hosted through CLAP and
+  VST 3 (Mangue Duck's pixels read back equal to what it draws without a
+  window, a drag injected reaching the hosted processor). Mangue Pluck's
   CLAP editor has been opened by hand in REAPER on Windows, showing its
   title and knobs; working its knobs there, and Mangue Duck's editor in a
   host, are not tested by hand yet
@@ -578,12 +578,12 @@ our own, and nothing claimed before its test exists.
   same methods on `ClapPlugin` and `Vst3Plugin`: open in a parent window,
   size, scale, close, and the editor's requests and timers through
   `pump`. The example plugins' editors are opened, resized, rescaled and
-  closed in real Win32 windows and, under `Xvfb`, in X11 windows, and a
-  knob dragged in each format reaches the hosted processor. On Linux the
+  closed in real Win32 windows, in X11 windows under `Xvfb` and in views
+  of a window on CI's macOS runner, and a knob dragged in each format
+  reaches the hosted processor. On Linux the
   application polls the editor's descriptors and timers itself (there is
-  no ready-made loop); no third-party plugin's editor has been opened, and
-  none on macOS, where the framework's own editors do not open yet; no
-  LV2 or AU editors (TECH_DEBT 95)
+  no ready-made loop); no third-party plugin's editor has been opened; no
+  LV2 or AU editors (TECH_DEBT 95 and 130)
 - ✅ Transport, tempo map and timeline primitives: a tempo map with steps,
   linear ramps and time signatures, exact conversions between frames,
   seconds, quarter notes and bars, beats and ticks, and a real-time

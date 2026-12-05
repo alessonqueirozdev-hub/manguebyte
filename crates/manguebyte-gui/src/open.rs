@@ -46,10 +46,79 @@ impl Backend {
         match self {
             Backend::Native => match api {
                 WindowApi::Win32 => cfg!(windows),
+                WindowApi::Cocoa => cfg!(target_os = "macos"),
                 WindowApi::X11 => cfg!(target_os = "linux"),
                 _ => false,
             },
             Backend::Headless => true,
+        }
+    }
+}
+
+/// The unit a host counts an editor's size in, which the kind of parent
+/// decides (see [`HostSize`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unit {
+    /// Device pixels, which grow with the scale: Win32 and X11.
+    Pixels,
+    /// Points, which the system scales by itself: Cocoa. The scale is the
+    /// screen's, and the host never sets one.
+    Points,
+}
+
+impl Unit {
+    /// The unit of a parent of kind `api`.
+    pub(crate) fn of(api: WindowApi) -> Unit {
+        if api == WindowApi::Cocoa {
+            Unit::Points
+        } else {
+            Unit::Pixels
+        }
+    }
+
+    /// The scale that sizes in this unit are at, in a window at `scale`:
+    /// the window's for pixels, 1 for points.
+    fn scale(self, scale: f64) -> f64 {
+        match self {
+            Unit::Pixels => scale,
+            Unit::Points => 1.0,
+        }
+    }
+
+    /// The longest side, in this unit, of a window at `scale` that the
+    /// interface can draw ([`MAX_BUFFER_SIDE`] device pixels).
+    fn limit(self, scale: f64) -> u32 {
+        match self {
+            Unit::Pixels => MAX_BUFFER_SIDE,
+            // `as` saturates; a scale is never below `MIN_SCALE`.
+            Unit::Points => ((f64::from(MAX_BUFFER_SIDE) / scale).floor() as u32).max(1),
+        }
+    }
+
+    /// The size, in this unit, of a window of `size` device pixels at
+    /// `scale`.
+    pub(crate) fn of_device(self, size: PhysicalSize, scale: f64) -> HostSize {
+        match self {
+            Unit::Pixels => host_size(size),
+            Unit::Points => {
+                let side = |length: u32| ((f64::from(length) / scale).round() as u32).max(1);
+                HostSize::new(side(size.width), side(size.height))
+            }
+        }
+    }
+
+    /// The device pixels of a window of `size`, in this unit, at `scale`.
+    /// Points are never more device pixels than the interface can draw.
+    pub(crate) fn to_device(self, size: HostSize, scale: f64) -> PhysicalSize {
+        match self {
+            Unit::Pixels => physical(size),
+            Unit::Points => {
+                let side = |length: u32| {
+                    // `as` saturates, which is what is wanted at the top.
+                    ((f64::from(length) * scale).round() as u32).clamp(1, MAX_BUFFER_SIDE)
+                };
+                PhysicalSize::new(side(size.width), side(size.height))
+            }
         }
     }
 }
@@ -100,6 +169,8 @@ pub(crate) struct Shared {
     rules: Resize,
     /// The scale the host gave, if it gave one.
     host_scale: Cell<Option<f64>>,
+    /// The unit the host counts sizes in.
+    unit: Cell<Unit>,
     /// The scale the window had at its last event, for working out sizes
     /// when the system's scale changes.
     scale_seen: Cell<f64>,
@@ -201,16 +272,24 @@ fn typed_by(event: KeyEvent) -> Option<char> {
 /// `size` with no side larger than the interface can draw
 /// ([`MAX_BUFFER_SIDE`] device pixels).
 pub(crate) fn cap(size: HostSize) -> HostSize {
-    HostSize::new(
-        size.width.min(MAX_BUFFER_SIDE),
-        size.height.min(MAX_BUFFER_SIDE),
-    )
+    cap_to(size, MAX_BUFFER_SIDE)
+}
+
+/// `size` with no side longer than `limit`.
+fn cap_to(size: HostSize, limit: u32) -> HostSize {
+    HostSize::new(size.width.min(limit), size.height.min(limit))
 }
 
 /// `rules` with every limit capped (see [`cap`]), so that no size they give
 /// is larger than the interface can draw. A shape that no size within the
 /// capped limits can have is treated as free, as [`Resize::fit`] does.
 fn capped(rules: Resize) -> Resize {
+    capped_to(rules, MAX_BUFFER_SIDE)
+}
+
+/// `rules` with every limit's sides no longer than `limit`.
+fn capped_to(rules: Resize, limit: u32) -> Resize {
+    let cap = |size| cap_to(size, limit);
     match rules {
         Resize::Fixed => Resize::Fixed,
         Resize::Free { min, max } => Resize::Free {
@@ -283,6 +362,7 @@ impl Shared {
             base,
             rules,
             host_scale: Cell::new(scale),
+            unit: Cell::new(Unit::Pixels),
             scale_seen: Cell::new(scale.unwrap_or(1.0)),
             reported_closed: Cell::new(false),
             hold: Cell::new(true),
@@ -684,8 +764,13 @@ impl Shared {
     /// for its size at the new scale.
     fn follow_system_scale(&self, window: &WindowCx<'_>, old: f64, scale: f64) {
         // An application's window takes the size the system suggests for
-        // its new monitor by itself.
-        if self.app || self.host_scale.get().is_some() || self.is_closed() {
+        // its new monitor by itself, and a view keeps its size in points,
+        // which is the host's.
+        if self.app
+            || self.unit.get() == Unit::Points
+            || self.host_scale.get().is_some()
+            || self.is_closed()
+        {
             return;
         }
         let current = host_size(window.size());
@@ -850,10 +935,15 @@ pub(crate) struct Opened {
 }
 
 impl Opened {
-    /// The rules at the scale in use, capped at what the interface can
-    /// draw.
+    /// The rules in the host's unit at the scale in use, capped at what
+    /// the interface can draw.
     fn rules(&self) -> Resize {
-        capped(self.shared.rules.scaled(self.window.scale()))
+        let unit = self.shared.unit.get();
+        let scale = self.window.scale();
+        capped_to(
+            self.shared.rules.scaled(unit.scale(scale)),
+            unit.limit(scale),
+        )
     }
 
     /// Tells the host, once, if the window's handler failed outside the
@@ -875,7 +965,10 @@ impl Opened {
 
 impl OpenEditor for Opened {
     fn size(&self) -> HostSize {
-        host_size(self.window.size())
+        self.shared
+            .unit
+            .get()
+            .of_device(self.window.size(), self.window.scale())
     }
 
     fn fit(&self, wanted: HostSize) -> HostSize {
@@ -891,7 +984,8 @@ impl OpenEditor for Opened {
         if self.rules().fit(current, size) != size {
             return false;
         }
-        self.window.resize(physical(size)).is_ok() && self.size() == size
+        let device = self.shared.unit.get().to_device(size, self.window.scale());
+        self.window.resize(device).is_ok() && self.size() == size
     }
 
     fn set_scale(&mut self, scale: f64) -> bool {
@@ -900,6 +994,10 @@ impl OpenEditor for Opened {
             return false;
         };
         let shared = &self.shared;
+        // Points are scaled by the system, and only by the system.
+        if shared.unit.get() == Unit::Points {
+            return false;
+        }
         let current = self.size();
         let wanted = size_at(
             shared.base,
@@ -1050,6 +1148,8 @@ pub(crate) fn open_window(
         false,
         spec.zoom_rules(),
     );
+    let unit = Unit::of(parent.api());
+    shared.unit.set(unit);
     // Hidden, and with no frame timer, until the host shows it: CLAP's
     // `show`, or the VST 3 wrapper once `attached` succeeded. Both reach the
     // editor as `set_visible(true)`, which starts the timer.
@@ -1080,10 +1180,17 @@ pub(crate) fn open_window(
     attach_root(&shared, &window, (spec.view)(), spec.theme, context);
 
     // An editor given no scale uses the system's, and asks for its size at
-    // that scale.
+    // that scale. A view counts in points, which the system scales: it
+    // opened at its size in device pixels, and takes as many more as a
+    // point has, with nothing to ask the host.
     let system = window.scale();
     shared.scale_seen.set(system);
-    if scale.is_none() && system != 1.0 {
+    if unit == Unit::Points {
+        let wanted = unit.to_device(cap_to(size, unit.limit(system)), system);
+        if wanted != window.size() {
+            let _ = window.resize(wanted);
+        }
+    } else if scale.is_none() && system != 1.0 {
         let current = host_size(window.size());
         let wanted = size_at(spec.size, spec.resize, current, 1.0, system);
         if wanted != current {
@@ -1164,9 +1271,53 @@ mod tests {
     }
 
     #[test]
+    fn a_view_counts_in_points_and_other_parents_in_pixels() {
+        assert_eq!(Unit::of(WindowApi::Cocoa), Unit::Points);
+        assert_eq!(Unit::of(WindowApi::Win32), Unit::Pixels);
+        assert_eq!(Unit::of(WindowApi::X11), Unit::Pixels);
+        let size = HostSize::new(440, 210);
+        // Pixels are pixels at every scale.
+        assert_eq!(
+            Unit::Pixels.to_device(size, 2.0),
+            PhysicalSize::new(440, 210)
+        );
+        assert_eq!(
+            Unit::Pixels.of_device(PhysicalSize::new(440, 210), 2.0),
+            size
+        );
+        // A point is as many device pixels as the scale says, both ways.
+        for scale in [1.0, 1.5, 2.0, 3.0] {
+            let device = Unit::Points.to_device(size, scale);
+            assert_eq!(
+                device,
+                PhysicalSize::new((440.0 * scale) as u32, (210.0 * scale) as u32)
+            );
+            assert_eq!(Unit::Points.of_device(device, scale), size, "{scale}");
+        }
+        // Never more device pixels than the interface can draw, nor fewer
+        // than one.
+        let huge = HostSize::new(u32::MAX, 1);
+        assert_eq!(
+            Unit::Points.to_device(huge, 2.0),
+            PhysicalSize::new(MAX_BUFFER_SIDE, 2)
+        );
+        assert_eq!(
+            Unit::Points.of_device(PhysicalSize::new(1, 1), 3.0),
+            HostSize::new(1, 1)
+        );
+        assert_eq!(Unit::Points.limit(2.0), MAX_BUFFER_SIDE / 2);
+        assert_eq!(Unit::Pixels.limit(2.0), MAX_BUFFER_SIDE);
+        assert_eq!(Unit::Points.scale(2.0), 1.0);
+        assert_eq!(Unit::Pixels.scale(2.0), 2.0);
+    }
+
+    #[test]
     fn the_native_backend_takes_each_systems_own_parents() {
         assert_eq!(Backend::Native.supports(WindowApi::Win32), cfg!(windows));
-        assert!(!Backend::Native.supports(WindowApi::Cocoa));
+        assert_eq!(
+            Backend::Native.supports(WindowApi::Cocoa),
+            cfg!(target_os = "macos")
+        );
         assert_eq!(
             Backend::Native.supports(WindowApi::X11),
             cfg!(target_os = "linux")

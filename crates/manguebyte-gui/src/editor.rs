@@ -32,9 +32,9 @@ pub(crate) type HeadlessHook = Arc<dyn Fn(crate::HeadlessEditor) + Send + Sync>;
 /// nothing is kept from one to the next except what the function captures.
 ///
 /// [`open`](EditorSpec::open) makes a child window inside the host's window
-/// with `manguebyte-window` (a Win32 window on Windows, an X11 window on
-/// Linux; other kinds of parent are refused with
-/// [`EditorError::Unsupported`] until their backends exist), builds a
+/// with `manguebyte-window` (a Win32 window on Windows, an `NSView` on
+/// macOS, an X11 window on Linux; other kinds of parent are refused with
+/// [`EditorError::Unsupported`]), builds a
 /// [`Root`](manguebyte_ui::Root) on the
 /// [`EditorContext`] the wrapper gave. Under X11 the window and its frame
 /// timer run from the host's loop: a host that offers none is refused with
@@ -81,7 +81,12 @@ pub(crate) type HeadlessHook = Arc<dyn Fn(crate::HeadlessEditor) + Send + Sync>;
 ///
 /// Sizes: on Win32 and X11 the host's unit is the device pixel, so the
 /// editor's size at scale `s` is its logical size times `s`
-/// ([`HostSize::scale_by`]); resize limits are given at scale 1 too.
+/// ([`HostSize::scale_by`]); resize limits are given at scale 1 too. On
+/// macOS the host's unit is the point, which the system scales: the size
+/// the host sees is the logical size at every scale, and the view is as
+/// many device pixels more as the screen's backing scale factor says. A
+/// scale from the host is refused there, and a new backing scale factor
+/// changes the picture, not the size in points.
 ///
 /// ```
 /// use std::sync::Arc;
@@ -380,8 +385,8 @@ impl EditorSpec for Editor {
     }
 
     /// The kinds of parent there is a window backend for: Win32 on
-    /// Windows, X11 on Linux, and every kind for an editor that opens
-    /// headless.
+    /// Windows, Cocoa on macOS, X11 on Linux, and every kind for an editor
+    /// that opens headless.
     fn supports(&self, api: WindowApi) -> bool {
         self.backend().supports(api)
     }

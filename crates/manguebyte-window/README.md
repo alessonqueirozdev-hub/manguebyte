@@ -46,8 +46,8 @@ window, run on the host's loop and have no clipboard, drops or file dialogs.
 Its application windows run on `App::run` and have the clipboard, drops,
 file dialogs through the desktop portal (ADR 0030) and an icon the program
 gives them (`Window::set_icon`). The plugin formats open editors in the X11
-child windows (ADR 0028, part 3), tested under `Xvfb` with the framework's
-own host and not in a DAW; they do not open editors in the macOS view yet.
+child windows and in the macOS view (ADR 0028, part 3), tested under `Xvfb`
+and on CI's macOS runner with the framework's own host, not in a DAW.
 
 ## Licence
 

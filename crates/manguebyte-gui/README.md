@@ -12,7 +12,8 @@ Documentation: <https://docs.rs/manguebyte-gui>
 
 - `Editor`: an editor spec a plugin returns from `Plugin::editor`; the
   CLAP and VST 3 wrappers open it in the host's window (Win32 on Windows,
-  X11 on Linux, where it runs from the host's loop), and a test can open
+  an `NSView` on macOS, sized in points, X11 on Linux, where it runs from
+  the host's loop), and a test can open
   it headless (feature `headless`).
 - Application windows: `Editor::open_in_app` and `open_app_window` show
   an interface in a window of a `manguebyte_window::App`, for a standalone
