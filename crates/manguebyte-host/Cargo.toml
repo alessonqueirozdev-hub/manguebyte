@@ -72,5 +72,11 @@ manguebyte-ui.workspace = true
 rustix = { version = "1", default-features = false, features = ["event", "std"] }
 x11rb = { version = "=0.14.0", default-features = false, features = ["xtest"] }
 
+# The macOS editors' test opens real views, which AppKit allows on the
+# process's first thread only, so it has a `main` of its own.
+[[test]]
+name = "macos_editors"
+harness = false
+
 [lints]
 workspace = true

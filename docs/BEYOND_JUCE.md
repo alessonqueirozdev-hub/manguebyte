@@ -685,14 +685,14 @@ JUCE has been in production for more than twenty years, and it shows. Today
 it has, and Manguebyte does not:
 
 - a complete GUI toolkit, with plugin editor windows on macOS and Linux as
-  well as Windows (Manguebyte's editors open on Windows and Linux so far,
-  on Linux only under `Xvfb` tests);
+  well as Windows (Manguebyte's editors open on Windows, macOS and Linux,
+  on macOS only in CI's runner and on Linux only under `Xvfb` tests);
 - the AUv3 and AAX plugin formats, and Audio Units checked in real hosts
   (Manguebyte's AUv2 wrapper has only its own tests and `auval` in CI);
 - the editors of hosted plugins on every system and in every format
   (Manguebyte hosts CLAP, VST 3, LV2 and Audio Unit plugins and scans for
-  them, but opens only CLAP and VST 3 editors, and only on Windows and
-  Linux so far);
+  them, but opens only CLAP and VST 3 editors, on Windows, macOS and
+  Linux, tried in no DAW);
 - SIMD wrappers and lookup tables among its DSP utilities;
 - iOS and Android (Manguebyte's audio and device crates are built for both
   in CI, but not run on a device);

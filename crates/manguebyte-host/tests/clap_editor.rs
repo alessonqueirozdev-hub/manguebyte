@@ -19,7 +19,8 @@
 //!
 //! Elsewhere neither editor can go inside a Win32 window, and the test
 //! checks that one is refused cleanly. On Linux they go inside X11 windows:
-//! `x11_editors.rs` opens them on a virtual X server.
+//! `x11_editors.rs` opens them on a virtual X server. On macOS they go
+//! inside views: `macos_editors.rs` opens them in a window of its own.
 //!
 //! Not under Miri, which cannot load a shared library.
 #![cfg(all(feature = "clap", not(miri)))]
@@ -46,19 +47,20 @@ fn library(crate_name: &str) -> ClapLibrary {
 fn an_editor_is_offered_where_it_can_be_shown() {
     for (crate_name, id, _) in PLUGINS {
         let mut plugin = library(crate_name).create(id).unwrap();
-        // The framework's editors live in Win32 windows on Windows and in
-        // X11 windows on Linux, and in no other kind yet.
-        assert_eq!(
-            plugin.has_editor(),
-            cfg!(any(windows, target_os = "linux")),
-            "{id}"
-        );
+        // The framework's editors live in Win32 windows on Windows, in
+        // views on macOS and in X11 windows on Linux.
+        assert!(plugin.has_editor(), "{id}");
+        // On macOS the plugin takes the kind of window and refuses this
+        // one: a test of the harness is not on the process's first thread,
+        // where AppKit makes views, and the address is no view anyway.
+        // `macos_editors.rs` opens them in real views.
         let cocoa = ParentWindow::cocoa(0x7000).unwrap();
-        assert_eq!(
-            plugin.open_editor(cocoa, None),
-            Err(ClapError::EditorApiUnsupported(WindowApi::Cocoa)),
-            "{id}"
-        );
+        let expected = if cfg!(target_os = "macos") {
+            ClapError::EditorRefused("set_parent")
+        } else {
+            ClapError::EditorApiUnsupported(WindowApi::Cocoa)
+        };
+        assert_eq!(plugin.open_editor(cocoa, None), Err(expected), "{id}");
         // A number that is no window of any server: the protocol keeps the
         // three highest bits of an id clear, so no resource has this one,
         // whatever server the machine has. On Linux the plugin takes the

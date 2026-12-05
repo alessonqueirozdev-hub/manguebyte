@@ -365,6 +365,71 @@ impl Host {
         [screen.origin.x, screen.origin.y]
     }
 
+    /// The view `index` inside the host's view, in the order they were
+    /// added.
+    fn child(&self, index: usize) -> Option<Retained<NSView>> {
+        self.view()?.subviews().to_vec().into_iter().nth(index)
+    }
+
+    /// The frames of the views inside the host's view, in the order they
+    /// were added, in points: left, bottom, width, height, as
+    /// [`view_frame`] gives them. The views may be any code's, such as a
+    /// plugin's editor, made by another copy of this crate.
+    pub fn child_frames(&self) -> Vec<[f64; 4]> {
+        let Some(view) = self.view() else {
+            return Vec::new();
+        };
+        view.subviews()
+            .to_vec()
+            .into_iter()
+            .map(|child| frame_of(&child))
+            .collect()
+    }
+
+    /// Whether the view `index` inside the host's view is hidden.
+    pub fn child_is_hidden(&self, index: usize) -> Option<bool> {
+        Some(self.child(index)?.isHidden())
+    }
+
+    /// What the view `index` inside the host's view draws when AppKit asks
+    /// it to draw into a bitmap of its size in device pixels, at the
+    /// window's backing scale factor, in sRGB, as [`view_pixels`] does for
+    /// a window of this crate's.
+    pub fn child_pixels(&self, index: usize) -> Option<Pixmap> {
+        autoreleasepool(|_| {
+            let child = self.child(index)?;
+            let scale = self.scale();
+            let size = child.bounds().size;
+            let side = |points: f64| u32::try_from((points * scale).round() as i64).ok();
+            draw_into_bitmap(&child, side(size.width)?, side(size.height)?)
+        })
+    }
+
+    /// Presses, drags or releases the primary button through the window, at
+    /// the device pixel `at` of the view `index` inside the host's view,
+    /// counted from its top-left corner, so that the view gets it as it
+    /// would from the system. Returns whether the event was made and sent.
+    pub fn child_mouse(&self, index: usize, action: ButtonAction, at: PhysicalPoint) -> bool {
+        autoreleasepool(|_| {
+            let Some(child) = self.child(index) else {
+                return false;
+            };
+            let point = child.convertPoint_toView(view_point(&self.window, &child, at), None);
+            let kind = match action {
+                ButtonAction::Press => NSEventType::LeftMouseDown,
+                ButtonAction::Drag => NSEventType::LeftMouseDragged,
+                ButtonAction::Release => NSEventType::LeftMouseUp,
+            };
+            let number = self.events.get() + 1;
+            self.events.set(number);
+            let Some(event) = mouse_event(&self.window, kind, point, 0, uptime(), number) else {
+                return false;
+            };
+            self.window.sendEvent(&event);
+            true
+        })
+    }
+
     /// Presses and releases the primary button, through the window, at the
     /// point `(x, y)` of the host's view, so that whichever view is there
     /// gets it.
@@ -442,13 +507,18 @@ pub fn view_class_name(window: &Window) -> Option<String> {
 
 /// The view's frame in its parent, in points: left, bottom, width, height.
 pub fn view_frame(window: &Window) -> Option<[f64; 4]> {
-    let frame = view_of(window)?.frame();
-    Some([
+    Some(frame_of(&view_of(window)?))
+}
+
+/// `view`'s frame in its parent, in points: left, bottom, width, height.
+fn frame_of(view: &NSView) -> [f64; 4] {
+    let frame = view.frame();
+    [
         frame.origin.x,
         frame.origin.y,
         frame.size.width,
         frame.size.height,
-    ])
+    ]
 }
 
 /// Whether the view is hidden.
@@ -519,45 +589,50 @@ pub fn view_pixels(window: &Window) -> Option<Pixmap> {
     autoreleasepool(|_| {
         let view = view_of(window)?;
         let size = window.size();
-        let (width, height) = (size.width as usize, size.height as usize);
-        // SAFETY: a null list of planes asks the representation to hold the
-        // pixels itself; the numbers describe 8-bit RGBA.
-        let bitmap = unsafe {
-            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
-                NSBitmapImageRep::alloc(),
-                ptr::null_mut(),
-                isize::try_from(width).ok()?,
-                isize::try_from(height).ok()?,
-                8,
-                4,
-                true,
-                false,
-                NSDeviceRGBColorSpace,
-                isize::try_from(width * 4).ok()?,
-                32,
-            )
-        }?;
-        // Tagged, not converted: the view's sRGB pixels land unchanged.
-        let bitmap =
-            bitmap.bitmapImageRepByRetaggingWithColorSpace(&NSColorSpace::sRGBColorSpace())?;
-        let bounds = view.bounds();
-        bitmap.setSize(bounds.size);
-        view.cacheDisplayInRect_toBitmapImageRep(bounds, &bitmap);
-        let data = bitmap.bitmapData();
-        let stride = usize::try_from(bitmap.bytesPerRow()).ok()?;
-        if data.is_null() || stride < width * 4 {
-            return None;
-        }
-        let mut pixels = Vec::with_capacity(width * height * 4);
-        for row in 0..height {
-            // SAFETY: the representation holds `height` rows of `stride`
-            // bytes, at least `width * 4` of them pixels, and outlives the
-            // slice.
-            let row = unsafe { std::slice::from_raw_parts(data.add(row * stride), width * 4) };
-            pixels.extend_from_slice(row);
-        }
-        Pixmap::from_premultiplied(size.width, size.height, pixels).ok()
+        draw_into_bitmap(&view, size.width, size.height)
     })
+}
+
+/// What `view` draws when AppKit asks it to draw into a bitmap of
+/// `pixels_wide` by `pixels_high` device pixels, in sRGB.
+fn draw_into_bitmap(view: &NSView, pixels_wide: u32, pixels_high: u32) -> Option<Pixmap> {
+    let (width, height) = (pixels_wide as usize, pixels_high as usize);
+    // SAFETY: a null list of planes asks the representation to hold the
+    // pixels itself; the numbers describe 8-bit RGBA.
+    let bitmap = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            ptr::null_mut(),
+            isize::try_from(width).ok()?,
+            isize::try_from(height).ok()?,
+            8,
+            4,
+            true,
+            false,
+            NSDeviceRGBColorSpace,
+            isize::try_from(width * 4).ok()?,
+            32,
+        )
+    }?;
+    // Tagged, not converted: the view's sRGB pixels land unchanged.
+    let bitmap = bitmap.bitmapImageRepByRetaggingWithColorSpace(&NSColorSpace::sRGBColorSpace())?;
+    let bounds = view.bounds();
+    bitmap.setSize(bounds.size);
+    view.cacheDisplayInRect_toBitmapImageRep(bounds, &bitmap);
+    let data = bitmap.bitmapData();
+    let stride = usize::try_from(bitmap.bytesPerRow()).ok()?;
+    if data.is_null() || stride < width * 4 {
+        return None;
+    }
+    let mut pixels = Vec::with_capacity(width * height * 4);
+    for row in 0..height {
+        // SAFETY: the representation holds `height` rows of `stride`
+        // bytes, at least `width * 4` of them pixels, and outlives the
+        // slice.
+        let row = unsafe { std::slice::from_raw_parts(data.add(row * stride), width * 4) };
+        pixels.extend_from_slice(row);
+    }
+    Pixmap::from_premultiplied(pixels_wide, pixels_high, pixels).ok()
 }
 
 /// The image the view's layer shows: its pixels as stored, made opaque as

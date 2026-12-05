@@ -371,9 +371,19 @@ fn no_size_is_larger_than_the_interface_can_draw() {
 fn an_editor_without_a_headless_hook_opens_in_the_systems_window() {
     let spec = Editor::new(HostSize::new(100, 50), || label("Plain"));
     assert_eq!(spec.supports(WindowApi::Win32), cfg!(windows));
-    assert!(!spec.supports(WindowApi::Cocoa));
+    assert_eq!(spec.supports(WindowApi::Cocoa), cfg!(target_os = "macos"));
     assert_eq!(spec.supports(WindowApi::X11), cfg!(target_os = "linux"));
     let cocoa = ParentWindow::cocoa(0x40).expect("not null");
+    // AppKit makes views on the process's first thread only, which a test
+    // of the harness is not on: on macOS the view is refused for that,
+    // before the address is looked at.
+    let for_cocoa = if cfg!(target_os = "macos") {
+        EditorError::Platform(
+            "invalid parent window: AppKit views are made on the process's main thread only".into(),
+        )
+    } else {
+        EditorError::Unsupported(WindowApi::Cocoa)
+    };
     // No server has a window with this id: the three highest bits of an id
     // are kept clear by the protocol.
     let x11 = ParentWindow::x11(0xE000_0007).expect("not null");
@@ -384,10 +394,7 @@ fn an_editor_without_a_headless_hook_opens_in_the_systems_window() {
     } else {
         EditorError::Unsupported(WindowApi::X11)
     };
-    for (parent, expected) in [
-        (cocoa, EditorError::Unsupported(WindowApi::Cocoa)),
-        (x11, for_x11),
-    ] {
+    for (parent, expected) in [(cocoa, for_cocoa), (x11, for_x11)] {
         let host = Rc::new(RecordingEditorHost::new());
         let (context, link) = EditorContext::attach(host.clone());
         let refused = spec.open(parent, None, context).map(|_| ());

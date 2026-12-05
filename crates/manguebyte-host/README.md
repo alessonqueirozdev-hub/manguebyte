@@ -37,7 +37,8 @@ size, to be shown or hidden) comes back from `pump`, which also runs its
 timers, and an edit made in it reaches the hosted processor. This is
 tested in real Win32 windows, and on Linux in X11 windows on a virtual
 X server (the application's loop watches the descriptors the editor asks
-for); on macOS no editor has been opened in a real window yet.
+for), and on macOS in views of a window on CI's runner, drawn into bitmaps;
+no DAW, and no Retina display.
 
 The notes and MIDI a hosted plugin sends are read on their frames in all
 four formats, and `any::AnyProcessor` hands them over in one type

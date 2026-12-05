@@ -127,6 +127,30 @@ binaries in one process; `manguebyte-gui/tests/x11_hosts.rs` offers the
 wrappers hosts with no loop. No DAW was tried, and the window does not speak
 XEmbed.
 
+**Part 3, editors in hosts on macOS.** As on Linux, the wrappers already
+passed the host's view on (CLAP `cocoa`, VST 3 `kPlatformTypeNSView`) and
+kept sizes in points, refusing a scale from the host, and `manguebyte-host`
+already passed an application's `NSView` to the plugin: the change is in
+`manguebyte-gui`, whose editor supports Cocoa parents on macOS and opens its
+window with `Window::open`, the view running on the host's main run loop with
+`NSTimer`s of its own. What differs from the other systems is the unit. The
+editor contract's sizes are points for a Cocoa parent, and the window's are
+device pixels: the editor opens at its logical size in device pixels, then,
+once the view knows its backing scale factor, takes as many device pixels as
+its size in points needs, without asking the host, and reports its size,
+resize limits and fits in points. A new backing scale factor keeps the size
+in points (the view keeps its frame and reports the new scale), so the
+editor asks the host for nothing; a host's scale is refused. `tests/macos_editors.rs`
+in `manguebyte-host` hosts the example plugins' libraries through both
+formats in a window's view on CI's runner, with no harness since AppKit
+wants the first thread: it has the view draw into a bitmap and compares it
+with what the editor draws with no window, at the runner's factor of 1 and in
+a window that says 2; sends a drag through the window and follows it to the
+hosted processor; opens, closes and reopens editors; destroys the parent
+under one; and runs two plugin binaries in one process. No DAW was tried, no
+Retina display was used, and no editor saw its backing scale factor change
+while open ([TECH_DEBT](../TECH_DEBT.md) item 130).
+
 **Part 4, application windows on X11.** `App::new` connects to the server
 `DISPLAY` names. An application window is the same X11 backend as a child
 window with a top-level window under it and a connection of its own, and the
