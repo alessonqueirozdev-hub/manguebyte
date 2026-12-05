@@ -471,7 +471,7 @@ fn two_binaries(duck_path: &Path, pluck_path: &Path) {
     let d_window = d.open(&first, 1.0);
     let p_window = p.open(&second, 1.5);
     assert_eq!(testing::client_size_of(d_window), Some((440, 210)));
-    assert_eq!(testing::client_size_of(p_window), Some((780, 240)));
+    assert_eq!(testing::client_size_of(p_window), Some((780, 390)));
     shows_its_background(&first, d_window, readable, "Mangue Duck");
     shows_its_background(&second, p_window, readable, "Mangue Pluck");
     let d_class = class(d_window, "Mangue Duck");
@@ -1067,7 +1067,7 @@ fn random_gui_calls(duck_path: &Path, pluck_path: &Path, seeds: std::ops::RangeI
             Model {
                 instance: Instance::create(&pluck, "Mangue Pluck"),
                 library: &pluck,
-                base: HostSize::new(520, 160),
+                base: HostSize::new(520, 260),
                 size: None,
                 parent: TopLevel::new(560, 260).expect("a desktop"),
                 parent_size: (560, 260),
