@@ -39,6 +39,13 @@ Everything a standalone audio application needs, short of a user interface.
 - ✅ Choosing the audio host: WASAPI, CoreAudio, ALSA and AAudio, JACK behind
   the `jack` feature, and ASIO by either path below. No PipeWire host of
   its own, and JACK has not been run on real hardware
+- 🚧 WASAPI's exclusive mode as a host of its own, `"WASAPI exclusive"`
+  (`manguebyte-wasapi`): output, input and duplex, each device listed with
+  what it takes exclusively or why it cannot be held. Output ran on a
+  laptop's Realtek output at its shortest period, 3 ms, in #50 and has not
+  been re-run since #55 rewrote its path; input and duplex are tested in CI
+  with stand-ins for the devices and have run on no real device, and the
+  callback is told no latencies (TECH_DEBT 123)
 - ✅ ASIO drivers, by two paths. The opt-in crate `manguebyte-pro-io`
   speaks to the drivers itself and runs behind the device manager through
   the public `AudioBackend` seam; it is under the GPLv3 because it declares
@@ -120,8 +127,9 @@ Everything a standalone audio application needs, short of a user interface.
   stereo widener with bass mono, transient shaper, three-band multiband
   compressor, tape saturation with wow, flutter and drift, a channel
   vocoder of 8 to 32 bands, a granular delay with a fixed grain pool, and
-  a formant filter morphing A-E-I-O-U. Not yet timed, nor in
-  `manguebyte-web` or Parabolic (TECH_DEBT 104)
+  a formant filter morphing A-E-I-O-U. All but the vocoder are stages of
+  a part's chain in `manguebyte-web` (TECH_DEBT 129); not yet timed, nor
+  in a Parabolic template (TECH_DEBT 104)
 - ✅ Convolution: uniformly partitioned, with zero latency or a latency of
   one partition, true stereo, and responses swapped with a crossfade while
   playing. A non-uniformly partitioned scheme, cheaper for long responses
@@ -154,8 +162,10 @@ Everything a standalone audio application needs, short of a user interface.
   octave stretch, and the MIDI Tuning Standard's bulk dump and single note
   changes; played by every pitched instrument and the sampler, swapped
   without allocating. Checked against published cents and Caecilia 1.x's
-  tables. Not done: the MIDI Tuning Standard's scale/octave messages, a
-  tuning per channel or per MPE note, the drum kits (TECH_DEBT 108)
+  tables. A part of `manguebyte-web` plays in one too (`setTuning`), but
+  not a drum kit or a sampler. Not done: the MIDI Tuning Standard's scale/octave
+  messages, a tuning per channel or per MPE note, the drum kits
+  (TECH_DEBT 108)
 - ✅ Instruments: physically modelled plucked strings (guitars and basses),
   four-operator FM, a tonewheel organ with a rotary speaker, the drums and
   kick bass of the classic analogue drum machine, and an acid bass; each a
@@ -290,9 +300,11 @@ Write a processor once and ship it in every format.
   by the CLAP project's validator
 - 🚧 CLAP `gui`, `timer-support` and `posix-fd-support` for plugins with an
   editor, tested through the C interface against fake editors and hosts,
-  including `manguebyte-gui` editors in a headless window. Mangue Pluck's
-  CLAP editor has been opened by hand in REAPER on Windows; no other host
-  has opened one
+  including `manguebyte-gui` editors in a headless window, and opened by
+  the framework's own host in real Win32 windows and, on Linux, in X11
+  windows under `Xvfb` driven by the host's loop (ADR 0028 part 3).
+  Mangue Pluck's CLAP editor has been opened by hand in REAPER on Windows;
+  no other DAW has opened one, none on Linux, and none opens on macOS yet
 - ✅ CLAP extensions (issue #14): per-note automation and modulation with
   the per-note-id and per-key flags of `ParamFlags::per_note`, modulation
   converted around the value on its frame, `voice-info`, `note-name`,
@@ -313,8 +325,10 @@ Write a processor once and ship it in every format.
 - 🚧 VST 3 editor interfaces: the component handler kept and used for
   edits, `IPlugView` with content scale, showing the editor once attached,
   `IPlugFrame` and `IRunLoop`, tested against fake host objects, including
-  `manguebyte-gui` editors in a headless window; not yet opened in a real
-  host
+  `manguebyte-gui` editors in a headless window, and opened by the
+  framework's own host in real Win32 windows and in X11 windows under
+  `Xvfb` (`kPlatformTypeX11EmbedWindowID`, with the host's `IRunLoop`); not
+  yet opened in a DAW, and not on macOS
 - ✅ VST 3 64-bit audio and bus layouts (issue #15): `kSample64` through
   the plugin's 32-bit path, `setBusArrangements` accepting the layouts in
   `Plugin::LAYOUTS` and `activateBus` switching the sidechain off
@@ -410,20 +424,33 @@ our own, and nothing claimed before its test exists.
   spectra, damage-limited repaint that matches a full repaint bit for bit,
   and text with an embedded Inter subset. GPU rendering later, never the
   default while CI cannot test its pixels
-- 🚧 Windowing, including embedding inside a plugin host: Win32 child
-  windows inside a host's window and a headless backend for tests
-  (`manguebyte-window`), and the glue that opens an editor in them
-  (`manguebyte-gui`), tested on Windows, with two plugin binaries'
-  editors open in one process. Application windows with their loop,
-  close requests, size limits and monitor changes, files dropped from
-  other programs onto widgets, and the open, folder and save dialogs
-  ([ADR 0010](docs/adr/0010-application-windows.md)), tested headless and
-  with real Win32 windows; showing the dialogs and a real drag from the
-  file manager are left to a person, and no such run is recorded. macOS and
-  Linux follow as CI proves each ([TECH_DEBT](docs/TECH_DEBT.md) item 97)
+- 🚧 Windowing, including embedding inside a plugin host
+  (`manguebyte-window`, [ADR 0028](docs/adr/0028-macos-and-x11-windows.md)):
+  child windows inside a host's window on Win32, on X11 (driven by the
+  host's loop, with no thread of their own) and on macOS (an `NSView` in
+  the host's view), and a headless backend for tests; the glue that opens
+  an editor in them (`manguebyte-gui`) on Win32 and X11, with two plugin
+  binaries' editors open in one process on each. Application windows with
+  their loop, timers, close requests, size limits, the clipboard, files
+  dropped from other programs onto widgets, and the open, folder and save
+  dialogs ([ADR 0010](docs/adr/0010-application-windows.md)) on Win32 and
+  on X11, where the dialogs are the desktop's own, asked of the XDG desktop
+  portal over D-Bus ([ADR 0030](docs/adr/0030-file-dialogs-on-linux.md)).
+  Tested headless, with real Win32 windows, under `Xvfb` with no window
+  manager (the Linux dialogs against a fake portal), and on CI's macOS
+  runner by drawing views into bitmaps and sending them events. By hand:
+  the Linux dialogs once, on Xfce; on Windows, showing the dialogs and a
+  real drag from the file manager are left to a person, and no such run is
+  recorded. Not done: an editor in a macOS view, application windows on
+  macOS, the clipboard, drops and dialogs in X11 child windows, Wayland
+  without XWayland ([TECH_DEBT](docs/TECH_DEBT.md) items 97, 124, 125, 127
+  and 128)
 - 🚧 Editors for the example plugins: Mangue Duck's (knobs, a bypass switch
   and a gain-reduction meter) and Mangue Pluck's (a knob for each
-  parameter), tested headless and in real Win32 windows. Mangue Pluck's
+  parameter), tested headless, in real Win32 windows, and in X11 windows
+  under `Xvfb` hosted through CLAP and VST 3 (Mangue Duck's pixels read
+  back equal to what it draws without a window, a drag injected reaching
+  the hosted processor). Mangue Pluck's
   CLAP editor has been opened by hand in REAPER on Windows, showing its
   title and knobs; working its knobs there, and Mangue Duck's editor in a
   host, are not tested by hand yet
@@ -504,9 +531,13 @@ our own, and nothing claimed before its test exists.
   ([TECH_DEBT](docs/TECH_DEBT.md) item 102); platform adapters not
   started, so nothing reads that list yet
 - 🚧 High-DPI: scale flows from the host through the contract to the
-  renderer, and a Win32 window takes the system's scale when the host gives
-  none; a change of scale while a window is open, such as moving it to a
-  monitor with another scale, is handled but untested
+  renderer. When the host gives none, a Win32 window takes the system's
+  scale, an X11 window takes `Xft.dpi` (an application window keeps its
+  logical size when that changes, tested under `Xvfb`), and a macOS view
+  the backing scale factor, tried in CI at the runner's factor of 1 and in
+  a test window that says 2, never on a Retina display. On Win32 a change
+  of scale while a window is open, such as moving it to a monitor with
+  another scale, is handled but tested only with a sent `WM_DPICHANGED`
 
 ## Phase 4: hosting and graphs
 
@@ -547,10 +578,12 @@ our own, and nothing claimed before its test exists.
   same methods on `ClapPlugin` and `Vst3Plugin`: open in a parent window,
   size, scale, close, and the editor's requests and timers through
   `pump`. The example plugins' editors are opened, resized, rescaled and
-  closed in real Win32 windows, and a knob dragged in each format reaches
-  the hosted processor. Not yet opened in a real window on macOS or Linux,
-  where the framework's own editors do not open; no LV2 or AU editors
-  (TECH_DEBT 95)
+  closed in real Win32 windows and, under `Xvfb`, in X11 windows, and a
+  knob dragged in each format reaches the hosted processor. On Linux the
+  application polls the editor's descriptors and timers itself (there is
+  no ready-made loop); no third-party plugin's editor has been opened, and
+  none on macOS, where the framework's own editors do not open yet; no
+  LV2 or AU editors (TECH_DEBT 95)
 - ✅ Transport, tempo map and timeline primitives: a tempo map with steps,
   linear ramps and time signatures, exact conversions between frames,
   seconds, quarter notes and bars, beats and ticks, and a real-time
@@ -569,10 +602,16 @@ our own, and nothing claimed before its test exists.
   instruments of `manguebyte-dsp` (plucked strings, FM, an organ, an
   808-style kit and bass, an acid bass, drum kits with Brazilian
   percussion on every kit, the polyphonic synthesiser, mallets, bowed
-  strings, winds and a choir), thirteen effects (the drive with a tube
-  curve), a master bus with a true-peak limiter, and a scope and levels
-  for every part; tested natively and in Node.js, its demo tried once in
-  Chromium, not yet under load. The same engine plays in a DAW through the
+  strings, winds and a choir), twenty-one effects in a part's chain (the
+  drive with a tube curve; the formant filter, tape, ring modulator,
+  frequency shifter, transient shaper, multiband compressor, widener and
+  granular delay of `manguebyte-dsp` added after 0.2.0), a part's
+  tuning, controllers for the SFZ instruments' `<opcode>_onccN`, a master
+  bus with a true-peak limiter, and a scope and levels for every part;
+  tested natively and in Node.js, its demo tried once in
+  Chromium, not yet under load; the eight newer effects are not put to
+  sleep in silence and the tape's delay (411 frames at 48 kHz) is not compensated
+  (TECH_DEBT 129). The same engine plays in a DAW through the
   Aratu Bridge. Its first user is
   [Aratu](https://github.com/alessonqueirozdev-hub/aratu)
 - ⬜ Embedded targets

@@ -160,26 +160,44 @@ slots, and a message below the queue's level is dropped before it is
 formatted. Another thread drains the queue and receives the messages in the
 order they were posted, with a count of any that found no free slot.
 
-The only `unsafe` code in the framework is in these places: the wait-free
-queue; the triple buffer; the boundaries where the CLAP, VST 3, LV2 and AU
+The only `unsafe` code in the framework is in these places: in
+`manguebyte-core`, the wait-free queue, the SIMD code of `vector` and
+`simd` (the processor's intrinsics for each instruction set), the calls that ask the system for
+real-time priority for the worker pool's threads, and the two instructions
+that tell the processor to treat subnormal numbers as zero
+([ADR 0006](adr/0006-subnormal-numbers-are-flushed.md)); the triple buffer
+of `manguebyte-analysis`; the boundaries where the CLAP, VST 3, LV2 and AU
 wrappers meet a host (and the AU wrapper's stand-in for CoreFoundation on
 other systems); the boundaries where the host meets a plugin (loading
 a library, the CLAP, VST 3 and LV2 interfaces, and on macOS three
-CoreFoundation calls); the Win32 and macOS backends of `manguebyte-window`, which call
-the system; the WebAssembly exports of `manguebyte-web` (its `ffi` module, `extern
-"C"` functions on pointers that JavaScript hands over; the rest of the
-crate denies `unsafe`); and the two instructions that tell the processor
-to treat subnormal numbers as zero
-([ADR 0006](adr/0006-subnormal-numbers-are-flushed.md)). All but the two
-window backends and those two instructions run under Miri in CI (the web
-exports through the native tests that call them), except where a test has to
-load a real shared library, which Miri cannot do. The window backends cannot
-run under Miri, so each is tested against real windows on its own system; the
-instructions are checked by what the processor then does. Every crate outside that list
-forbids `unsafe` code outright (`#![forbid(unsafe_code)]`), so the list
-cannot grow without someone deciding it should; `manguebyte-window` denies
-it everywhere but its Win32 and macOS modules, and `manguebyte-web` everywhere but
-its `ffi` module. The example plugins are the exception: the macros that
+CoreFoundation calls); the Win32 and macOS backends of `manguebyte-window`,
+which call the system (its X11 backend and its D-Bus client have none);
+the crates that make the system calls `manguebyte-devices` cannot, since
+it forbids `unsafe`: `manguebyte-wasapi`, `manguebyte-ump-io` and the
+opt-in `manguebyte-pro-io`; the system's codecs in `manguebyte-formats`,
+behind its `platform-codecs` feature; and the WebAssembly exports of
+`manguebyte-web` (its `ffi` module, `extern "C"` functions on pointers that
+JavaScript hands over; the rest of the crate denies `unsafe`).
+
+Miri runs in CI the tests of `manguebyte-core` (with the SIMD code compiled
+to its plain Rust path, as Miri cannot run the intrinsics), the triple
+buffer, the CLAP, VST 3 and LV2 wrappers, the host's tests that load no
+shared library (which Miri cannot do), the window crate's
+platform-independent parts, and the web exports through the native tests
+that call them. The rest is tested without Miri: the AU wrapper through
+its C interface everywhere and by `auval` on macOS, the window backends against real
+windows, `manguebyte-wasapi` against stand-ins everywhere and through the
+real calls on Windows, `manguebyte-ump-io` by loopback on macOS and Linux,
+`manguebyte-pro-io` against a fake driver, and the system's codecs on
+Windows and macOS; the instructions are checked by what the processor
+then does.
+
+Every crate outside that list forbids `unsafe` code outright
+(`#![forbid(unsafe_code)]`), so the list cannot grow without someone
+deciding it should; `manguebyte-window` denies it everywhere but its Win32
+and macOS modules, `manguebyte-web` everywhere but its `ffi` module, and
+`manguebyte-formats` forbids it unless `platform-codecs` is on, when it
+denies it everywhere but the codecs' modules. The example plugins are the exception: the macros that
 export them expand to the `extern "C"` entry points a host looks for. So
 are the sampler's WebAssembly examples, whose exports are marked
 `#[unsafe(no_mangle)]`, and so are those of the library `manguebyte-window`'s
@@ -278,8 +296,6 @@ reference; its code is never copied. See
 - **`ProcessContext` has no output events yet.** An arpeggiator or a MIDI
   effect needs to emit events as well as receive them. The struct is
   non-exhaustive so the field can be added without breaking anyone.
-- **Duplex streams absorb clock drift by dropping or padding.** Once a
-  resampler exists, they should correct drift by adaptive resampling.
 - **The FFT is scalar radix-2.** Split-radix and SIMD kernels are a
   self-contained optimisation behind the same API.
 - **`core` uses `std`** for `Arc` and `Vec`. `no_std` with `alloc` is a

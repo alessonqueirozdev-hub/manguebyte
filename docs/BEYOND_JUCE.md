@@ -39,6 +39,7 @@ says where. Nothing here contains JUCE code: see
 | [Slow-downs in silence](#10-a-fading-sound-cannot-slow-the-audio-thread-down) | A guard each plugin places in its own callback | Set by the framework around every plugin and every device callback | [`denormal.rs`](../crates/manguebyte-core/src/denormal.rs), both `abi.rs` |
 | [Instruments ready to play](#16-instruments-ready-to-play-measured-in-tests) | Classes to build an instrument from; none ready to play | Synthesised and modelled instruments and drum kits, their tuning and spectra measured in tests | [`instruments`](../crates/manguebyte-dsp/src/instruments) |
 | [Changing the audio device](#17-changing-the-audio-device-in-the-middle-of-a-song) | The device stops, and the callback is prepared again for the next one | Prepared once; the output changes under the engine with a crossfade or a short faded gap, the engine's output the same bit for bit | [`hotswap.rs`](../crates/manguebyte-devices/tests/hotswap.rs) |
+| [Overload](#18-instruments-that-play-less-rather-than-glitch-under-overload) | The load is measured and reported | A budget learnt from each block's time, which the framework's instruments spend by thinning voices; offline renders whole | [`governed.rs`](../crates/manguebyte-dsp/tests/governed.rs) |
 
 ## 1. Automation on the exact sample
 
@@ -266,7 +267,9 @@ accepts no CLAP format.
 **Limit.** Editors open in the host's window on Windows and Linux, through
 `manguebyte-window`'s Win32 backend and its X11 one, which CI tests with real
 windows (on Linux under `Xvfb`, hosted by the framework's own host, never by
-a DAW and with no window manager); macOS windows are not there. By hand, one editor has been opened
+a DAW and with no window manager). On macOS the window layer makes a view
+inside a host's view, tested on CI's runner, but no editor opens in it
+yet. By hand, one editor has been opened
 inside a DAW: Mangue Pluck's, as a CLAP in REAPER on Windows, where it
 showed its title and knobs; working its knobs there has not been tested.
 64-bit audio runs through the plugin's 32-bit path, in CLAP as in VST 3;
@@ -679,21 +682,83 @@ only, the machine having one output, and its level can rise by up to
 3 dB while the fades are a block apart. [TECH_DEBT.md](TECH_DEBT.md) item
 85 lists the rest.
 
+## 18. Instruments that play less, rather than glitch, under overload
+
+**The problem.** An instrument's cost grows with what is played: a large
+chord on an organ, a sustained pad of many voices. When a block takes
+longer than its deadline, the device runs dry and the listener hears a
+click or a gap. What a player would rather hear is the same music a
+little thinner until the machine can keep up again.
+
+**In JUCE.** [`AudioProcessLoadMeasurer`](https://docs.juce.com/master/classAudioProcessLoadMeasurer.html)
+measures: a callback is timed, and the class reports the load as a
+proportion or a percentage and a count of overruns. Its documentation
+describes no budget and nothing that changes what the processor does
+next, and no class in the documented
+[class list](https://docs.juce.com/master/annotated.html) does that.
+
+**In Manguebyte.** `core::governor` ([ADR 0018](adr/0018-cpu-budget-governor.md))
+times each block against its deadline, learns what a unit of the
+instrument's work costs on this machine, and gives the next block a
+budget in those units, aiming under a target load and coming back slowly
+once there is room. The framework's instruments spend it:
+`Synth::process_governed` keeps held, then louder, then newer voices,
+gives each the best of its quality tiers that fits (the tonewheel organ
+has three), fades out over 6 ms the voices with no room and fades them
+back in later; `Sampler::process_governed` reads voices through the
+cubic interpolator instead of the sinc and suspends held loops; a
+`PartialBank` drops partials in groups of 16. A host's offline render is
+marked (`ProcessContext::offline`: CLAP's `render` extension, VST 3's
+offline process mode, the standalone runner, the `Harness`), and such a
+block is rendered whole, so a bounce does not depend on the machine.
+
+**Check it.** In [`governor.rs`](../crates/manguebyte-core/tests/governor.rs),
+`a_step_overload_is_brought_under_the_target_and_kept_there` asks for
+more than 1.9 times what fits and requires the load to be under the
+target within four blocks and to stay there, and
+`recovery_is_monotonic_and_rate_limited` checks the way back. In [`governed.rs`](../crates/manguebyte-dsp/tests/governed.rs),
+`voices_degrade_under_a_small_budget_and_recover` plays a sixteen-note
+organ chord on a machine where it takes two deadlines: the load settles
+under the target with no held note lost, and on a faster machine every
+voice comes back; `a_budget_that_covers_every_voice_changes_nothing`
+requires the output of an untouched run bit for bit, and
+`the_organ_is_demoted_cut_and_brought_back_with_no_click` requires the
+largest step between two samples to stay within 5 % of an ungoverned
+run's. The sampler's
+[`governed.rs`](../crates/manguebyte-sampler/tests/governed.rs) does the
+same for its voices.
+`an_offline_render_plays_everything_whatever_the_budget` in the CLAP
+wrapper's [`extensions.rs`](../crates/manguebyte-clap/tests/extensions.rs)
+and `offline_processing_plays_everything_whatever_the_budget` in the
+VST 3 wrapper's [`offline.rs`](../crates/manguebyte-vst3/tests/offline.rs)
+check the offline mark through each format.
+
+**Limit.** The tests run on fake clocks, which make a machine as slow as
+the test asks. On the real clock it has been tried on one loaded laptop
+only (ADR 0018 records the run), and nothing in CI repeats it. After a
+budget has thinned voices, the output may differ from that of a run no
+budget touched. Only the organ has tiers; every other instrument's voice
+is one tier of one unit, so a synth of them only counts voices whatever
+each costs. The Audio Unit and LV2 wrappers do not mark an offline render
+yet, and `manguebyte-host` does not pass the mark on to plugins it hosts.
+[TECH_DEBT.md](TECH_DEBT.md) item 111 lists the rest.
+
 ## Where JUCE is ahead
 
 JUCE has been in production for more than twenty years, and it shows. Today
 it has, and Manguebyte does not:
 
 - a complete GUI toolkit, with plugin editor windows on macOS and Linux as
-  well as Windows (Manguebyte's editors open on Windows and Linux so far,
-  on Linux only under `Xvfb` tests);
+  well as Windows, and application windows on macOS (Manguebyte's editors
+  open on Windows and Linux so far, on Linux only in `Xvfb` tests and in no
+  DAW; its macOS views pass their CI tests, but no editor opens in one yet,
+  and it has no application windows on macOS);
 - the AUv3 and AAX plugin formats, and Audio Units checked in real hosts
   (Manguebyte's AUv2 wrapper has only its own tests and `auval` in CI);
 - the editors of hosted plugins on every system and in every format
   (Manguebyte hosts CLAP, VST 3, LV2 and Audio Unit plugins and scans for
   them, but opens only CLAP and VST 3 editors, and only on Windows and
   Linux so far);
-- SIMD wrappers and lookup tables among its DSP utilities;
 - iOS and Android (Manguebyte's audio and device crates are built for both
   in CI, but not run on a device);
 - documentation, tutorials and a large community.
