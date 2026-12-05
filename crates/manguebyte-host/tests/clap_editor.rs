@@ -34,7 +34,7 @@ use manguebyte_host::editor::{ParentWindow, WindowApi};
 /// link both into this executable, and their exported entry points would
 /// clash).
 const PLUGINS: [(&str, &str, (u32, u32)); 2] = [
-    ("mangue_pluck", "org.manguebyte.pluck", (520, 160)),
+    ("mangue_pluck", "org.manguebyte.pluck", (520, 260)),
     ("mangue_duck", "org.manguebyte.duck", (440, 210)),
 ];
 

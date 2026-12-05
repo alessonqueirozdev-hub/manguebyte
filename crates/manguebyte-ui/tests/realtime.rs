@@ -546,3 +546,89 @@ fn steady_frames_of_wheels_make_no_heap_call() {
     });
     assert_eq!(calls, 0, "100 frames after made {calls} heap calls");
 }
+
+#[test]
+fn the_audio_thread_hears_and_lights_the_keyboard_without_the_heap() {
+    use manguebyte_midi::keyboard::{HeardKeys, KeyboardState as Sounding, PlayedKeys};
+    use manguebyte_ui::{KeySpan, KeyboardState, piano_keyboard};
+
+    let played = Arc::new(PlayedKeys::new());
+    let sounding = Arc::new(Sounding::new());
+    let stop = Arc::new(AtomicBool::new(false));
+    let heard = Arc::new(AtomicU64::new(0));
+
+    let audio = {
+        let played = Arc::clone(&played);
+        let sounding = Arc::clone(&sounding);
+        let stop = Arc::clone(&stop);
+        let heard = Arc::clone(&heard);
+        thread::spawn(move || {
+            // What a plugin does once per block: hear the keys played on
+            // screen, and show the notes it plays.
+            let mut last = HeardKeys::new();
+            counted(|| {
+                loop {
+                    let finished = stop.load(Ordering::Acquire);
+                    played.read(&mut last, 0, |message| {
+                        sounding.process(message);
+                        heard.fetch_add(1, Ordering::Relaxed);
+                    });
+                    if finished {
+                        break;
+                    }
+                    std::hint::spin_loop();
+                }
+            })
+            .1
+        })
+    };
+
+    let view = piano_keyboard("Keys", KeySpan::new(48, 71), KeyboardState::new())
+        .play_into(Arc::clone(&played))
+        .light_from(Arc::clone(&sounding));
+    let mut ui = Harness::new(view, manguebyte_gfx::Size::new(280.0, 90.0), 2.0);
+    ui.frame();
+    let (c3, b4) = (ui.get(Role::Button, "C3"), ui.get(Role::Button, "B4"));
+    let y = c3.bounds.bottom() - 5.0;
+    for round in 0..8 {
+        ui.press(Point::new(c3.center().x, y));
+        for step in 1..=12 {
+            let x = c3.center().x + (b4.center().x - c3.center().x) * step as f32 / 12.0;
+            ui.move_to(Point::new(x, y));
+            ui.advance_ms(16);
+        }
+        ui.release(Point::new(b4.center().x, y));
+        ui.click(
+            ui.get(Role::Button, ["E4", "F#3", "A3"][round % 3])
+                .center(),
+        );
+        ui.advance_ms(32);
+    }
+    stop.store(true, Ordering::Release);
+    let heap_calls = audio.join().expect("the audio thread ran");
+
+    assert!(heard.load(Ordering::Relaxed) > 0);
+    assert_eq!(heap_calls, 0, "the audio thread touched the heap");
+    assert!(played.held().is_empty());
+    assert!(sounding.sounding_on_any_channel().is_empty());
+}
+
+#[test]
+fn steady_frames_of_a_keyboard_lit_by_the_audio_make_no_heap_call() {
+    use manguebyte_midi::keyboard::KeyboardState as Sounding;
+    use manguebyte_ui::{KeySpan, KeyboardState, piano_keyboard};
+
+    let sounding = Arc::new(Sounding::new());
+    let view = piano_keyboard("Keys", KeySpan::new(48, 71), KeyboardState::new())
+        .light_from(Arc::clone(&sounding));
+    let mut ui = Harness::new(view, manguebyte_gfx::Size::new(280.0, 90.0), 2.0);
+    sounding.note_on(0, 60, 100);
+    sounding.note_on(0, 67, 100);
+    ui.advance_ms(100);
+    let ((), calls) = counted(|| {
+        for _ in 0..100 {
+            ui.frame();
+        }
+    });
+    assert_eq!(calls, 0, "100 steady frames made {calls} heap calls");
+}

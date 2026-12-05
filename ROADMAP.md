@@ -473,7 +473,10 @@ our own, and nothing claimed before its test exists.
   (zoom around the pointer, markers within rules the application gives
   and onto zero crossings, a selection, a playhead), a piano keyboard
   (glissando, velocity from where a key is pressed, the computer's
-  letters, keys lit and ranges marked by the application), an ADSR
+  letters, keys lit and ranges marked by the application; in a plugin it
+  plays the voices from the editor and lights the notes the audio thread
+  plays, through lock-free states, as Mangue Pluck's editor does,
+  [ADR 0031](docs/adr/0031-keys-played-on-screen.md)), an ADSR
   editor whose handles are gestures on four parameters, and a zone map
   of keys by velocities lined up with the keyboard, taking samples
   dragged from a list or from other programs, all tested headless; for

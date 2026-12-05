@@ -64,8 +64,10 @@
 //!   version per screen density so that it stays sharp at 2x.
 //! - **Audio widgets**: a [`waveform_view`] of a [`Waveform`] drawn from
 //!   its multi-resolution summary, with zoom, markers, a selection and a
-//!   playhead; a [`piano_keyboard`] that plays [`NoteEvent`]s and shows
-//!   notes sounding and key ranges; an [`envelope`] editor bound to four
+//!   playhead; a [`piano_keyboard`] that plays [`NoteEvent`]s, or a
+//!   plugin's voices through [`PianoKeyboard::play_into`], and shows notes
+//!   sounding, the audio thread's through [`PianoKeyboard::light_from`],
+//!   and key ranges; an [`envelope`] editor bound to four
 //!   parameters; a [`zone_map`] of keys by velocities that lines up with
 //!   a keyboard over the same [`KeySpan`] and takes dropped samples. Each
 //!   shares what it shows and changes through a state the application

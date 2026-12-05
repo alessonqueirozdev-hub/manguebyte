@@ -101,11 +101,16 @@ impl KeySpan {
 
     /// The notes from `low` to `high`, both included, in either order,
     /// within MIDI's 0 to 127.
-    pub fn new(low: u8, high: u8) -> KeySpan {
-        let (low, high) = (low.min(127), high.min(127));
-        KeySpan {
-            low: low.min(high),
-            high: low.max(high),
+    pub const fn new(low: u8, high: u8) -> KeySpan {
+        let low = if low > 127 { 127 } else { low };
+        let high = if high > 127 { 127 } else { high };
+        if low <= high {
+            KeySpan { low, high }
+        } else {
+            KeySpan {
+                low: high,
+                high: low,
+            }
         }
     }
 
