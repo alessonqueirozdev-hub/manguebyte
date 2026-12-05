@@ -507,7 +507,8 @@ pub fn view_class_name(window: &Window) -> Option<String> {
 
 /// The view's frame in its parent, in points: left, bottom, width, height.
 pub fn view_frame(window: &Window) -> Option<[f64; 4]> {
-    Some(frame_of(&view_of(window)?))
+    let view = view_of(window)?;
+    Some(frame_of(&view))
 }
 
 /// `view`'s frame in its parent, in points: left, bottom, width, height.
