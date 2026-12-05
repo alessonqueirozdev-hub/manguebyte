@@ -206,17 +206,17 @@ mod macos {
             parent: ParentWindow,
             scale: Option<f64>,
         ) -> Result<EditorSize, String> {
-            match self {
+            testing::in_pool(|| match self {
                 Plug::Clap(plugin) => plugin.open_editor(parent, scale).map_err(|e| e.to_string()),
                 Plug::Vst3(plugin) => plugin.open_editor(parent, scale).map_err(|e| e.to_string()),
-            }
+            })
         }
 
         fn close(&mut self) {
-            match self {
+            testing::in_pool(|| match self {
                 Plug::Clap(plugin) => plugin.close_editor(),
                 Plug::Vst3(plugin) => plugin.close_editor(),
-            }
+            });
         }
 
         fn is_open(&self) -> bool {
@@ -234,10 +234,10 @@ mod macos {
         }
 
         fn set_size(&mut self, size: EditorSize) -> Result<EditorSize, String> {
-            match self {
+            testing::in_pool(|| match self {
                 Plug::Clap(plugin) => plugin.set_editor_size(size).map_err(|e| e.to_string()),
                 Plug::Vst3(plugin) => plugin.set_editor_size(size).map_err(|e| e.to_string()),
-            }
+            })
         }
 
         fn next_timer(&self) -> Option<Instant> {
@@ -249,6 +249,10 @@ mod macos {
 
         /// The editor's part of what `pump` reports.
         fn pump(&mut self) -> Vec<Seen> {
+            testing::in_pool(|| self.pumped())
+        }
+
+        fn pumped(&mut self) -> Vec<Seen> {
             match self {
                 Plug::Clap(plugin) => plugin
                     .pump()
@@ -529,13 +533,13 @@ mod macos {
         // A new scale is the system's to give in points: the CLAP host does
         // not pass it on, and the VST 3 editor refuses it. Either way the
         // editor stays as it is and asks for nothing.
-        let rescaled = match &mut plug {
+        let rescaled = testing::in_pool(|| match &mut plug {
             Plug::Clap(plugin) => plugin.set_editor_scale(2.0).map_err(|e| e.to_string()),
             Plug::Vst3(plugin) => match plugin.set_editor_scale(2.0) {
                 Err(Vst3Error::EditorRefused("setContentScaleFactor")) => Ok(()),
                 other => other.map_err(|e| e.to_string()),
             },
-        };
+        });
         assert_eq!(rescaled, Ok(()), "{what}");
         let quiet = run(&mut plug, Duration::from_millis(100));
         assert_eq!(quiet, [], "{what}");
@@ -579,7 +583,7 @@ mod macos {
         // Dropped with the editor open: the editor goes with it.
         assert_eq!(plug.open(&host), Ok(size), "{what}");
         drawn(&host, &mut plug);
-        drop(plug);
+        testing::in_pool(|| drop(plug));
         assert_eq!(host.children(), 0, "{what}: dropped");
     }
 
@@ -713,7 +717,7 @@ mod macos {
         assert_eq!(plug.value(param), Some(value));
         drop(processor);
         plug.close();
-        drop(plug);
+        testing::in_pool(|| drop(plug));
     }
 
     fn a_drag_in_mangue_ducks_clap_editor_reaches_it_by_a_flush(backing: Backing) {
@@ -903,6 +907,10 @@ mod macos {
             // The application's view goes first, with the editor in it.
             host.destroy_parent();
             let seen = run(&mut plug, Duration::from_millis(300));
+            assert!(
+                host.parent_is_destroyed(),
+                "{what}: something still holds the application's view"
+            );
             if let Plug::Clap(_) = plug {
                 // A CLAP plugin tells the host its editor is gone.
                 assert!(seen.contains(&Seen::Closed), "{what}: {seen:?}");

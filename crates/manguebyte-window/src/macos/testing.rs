@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use manguebyte_gfx::Pixmap;
 use manguebyte_plugin::editor::ParentWindow;
-use objc2::rc::{Allocated, Retained, autoreleasepool};
+use objc2::rc::{Allocated, Retained, Weak, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, ClassBuilder, Sel};
 use objc2::{AllocAnyThread, ClassType, MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{
@@ -184,6 +184,9 @@ fn main_thread() -> Result<MainThreadMarker, String> {
 pub struct Host {
     window: Retained<NSWindow>,
     parent: Cell<Option<Retained<NSView>>>,
+    /// The host's view once [`Host::destroy_parent`] has let it go, until
+    /// it is destroyed.
+    destroyed: Cell<Weak<NSView>>,
     events: Cell<isize>,
 }
 
@@ -259,6 +262,7 @@ impl Host {
             Ok(Host {
                 window,
                 parent: Cell::new(Some(parent)),
+                destroyed: Cell::new(Weak::default()),
                 events: Cell::new(0),
             })
         })
@@ -349,8 +353,29 @@ impl Host {
         autoreleasepool(|_| {
             if let Some(view) = self.parent.take() {
                 view.removeFromSuperview();
+                self.destroyed.set(Weak::from_retained(&view));
             }
         });
+    }
+
+    /// Whether the host's view, let go by
+    /// [`destroy_parent`](Self::destroy_parent), has been destroyed: false
+    /// while anything still holds it, such as an object autoreleased into a
+    /// pool that has not been drained.
+    pub fn parent_is_destroyed(&self) -> bool {
+        autoreleasepool(|_| {
+            let weak = self.destroyed.take();
+            let destroyed = self.parent_is_gone() && weak.load().is_none();
+            self.destroyed.set(weak);
+            destroyed
+        })
+    }
+
+    fn parent_is_gone(&self) -> bool {
+        let view = self.parent.take();
+        let gone = view.is_none();
+        self.parent.set(view);
+        gone
     }
 
     /// The point of the screen where the point `(x, y)` of the host's view
@@ -456,6 +481,13 @@ impl Drop for Host {
             self.window.close();
         });
     }
+}
+
+/// Runs `f` inside an autorelease pool, drained when it returns, as an
+/// application's event loop runs each event, so that what the code called
+/// autoreleases is released before the next.
+pub fn in_pool<R>(f: impl FnOnce() -> R) -> R {
+    autoreleasepool(|_| f())
 }
 
 /// Runs the main run loop for `time`: AppKit displays what asked for it, and
