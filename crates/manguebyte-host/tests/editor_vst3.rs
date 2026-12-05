@@ -184,7 +184,7 @@ mod on_windows {
 
     #[test]
     fn mangue_plucks_editor_opens_resizes_and_closes_in_a_real_window() {
-        take_the_editor_through_its_life("mangue_pluck", EditorSize::new(520, 160));
+        take_the_editor_through_its_life("mangue_pluck", EditorSize::new(520, 260));
     }
 
     const RATE: f64 = 48_000.0;

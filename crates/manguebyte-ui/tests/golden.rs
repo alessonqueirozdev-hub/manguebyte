@@ -151,6 +151,52 @@ fn the_wheels_match_their_goldens() {
     }
 }
 
+/// Two octaves from C3: C4 held by the pointer, E4 and G4 lit by the
+/// audio thread's keyboard state, a range from D3 to A3 rooted on F3, and
+/// the focus on the keyboard.
+fn keyboard(scale: f32, theme: Theme) -> Harness {
+    use manguebyte_midi::keyboard::KeyboardState as Sounding;
+    use manguebyte_ui::{KeyRange, KeySpan, KeyboardState, piano_keyboard};
+
+    let state = KeyboardState::new();
+    let sounding = Arc::new(Sounding::new());
+    let view = piano_keyboard("Keys", KeySpan::new(48, 71), state.clone())
+        .light_from(Arc::clone(&sounding))
+        .padding(8.0);
+    let mut ui = Harness::new(view, Size::new(296.0, 106.0), scale);
+    ui.set_theme(theme);
+    ui.frame();
+    state.set_ranges(vec![KeyRange::new(50, 57).with_root(53)]);
+    sounding.note_on(0, 64, 100);
+    sounding.note_on(5, 67, 100);
+    let c4 = ui.get(Role::Button, "C4");
+    ui.press(Point::new(c4.center().x, c4.bounds.bottom() - 8.0));
+    ui.advance_ms(400);
+    assert_eq!(ui.get(Role::Button, "C4").value_text(), Some("down"));
+    assert_eq!(
+        ui.get(Role::Button, "G4").value_text(),
+        Some("up, sounding")
+    );
+    ui
+}
+
+#[test]
+fn the_keyboard_matches_its_goldens() {
+    let snapshots = snapshots();
+    for (name, scale, theme) in [
+        ("keyboard@1x", 1.0, Theme::dark()),
+        ("keyboard@2x", 2.0, Theme::dark()),
+        ("keyboard-light@1x", 1.0, Theme::light()),
+        ("keyboard-light@2x", 2.0, Theme::light()),
+    ] {
+        let ui = keyboard(scale, theme);
+        assert!(ui.pixels() == &ui.render_fresh(), "{name}");
+        if let Err(mismatch) = snapshots.check(name, ui.pixels(), &ui.dump()) {
+            panic!("{mismatch}");
+        }
+    }
+}
+
 /// One cycle and a wavetable of 12 frames from a sine to a saw, built with
 /// `manguebyte_dsp::Wavetable`, at a position between two frames.
 fn oscillators(scale: f32, theme: Theme) -> Harness {

@@ -3,7 +3,11 @@
 //! marked by the application, assistive technology, and drawing at every
 //! scale.
 
+use std::sync::Arc;
+
 use manguebyte_gfx::{Color, Point, Size};
+use manguebyte_midi::MidiMessage;
+use manguebyte_midi::keyboard::{HeardKeys, PlayedKeys};
 use manguebyte_ui::testing::Harness;
 use manguebyte_ui::{
     Action, IntoView, Key, KeyEvent, KeyRange, KeySpan, KeyboardState, Modifiers, NoteEvent, Role,
@@ -375,5 +379,156 @@ fn the_keys_line_up_with_the_columns_of_the_same_span() {
             key.bounds,
             column
         );
+    }
+}
+
+/// Two octaves from C3, playing into `played` and lit from `sounding`, as
+/// a plugin's editor wires them.
+fn wired(
+    scale: f32,
+) -> (
+    Harness,
+    Arc<PlayedKeys>,
+    Arc<manguebyte_midi::keyboard::KeyboardState>,
+) {
+    let played = Arc::new(PlayedKeys::new());
+    let sounding = Arc::new(manguebyte_midi::keyboard::KeyboardState::new());
+    let view = piano_keyboard("Keys", KeySpan::new(48, 71), KeyboardState::new())
+        .play_into(Arc::clone(&played))
+        .light_from(Arc::clone(&sounding));
+    let mut ui = Harness::new(view, SIZE, scale);
+    ui.frame();
+    (ui, played, sounding)
+}
+
+fn heard(played: &PlayedKeys, last: &mut HeardKeys) -> Vec<(bool, u8, u8)> {
+    let mut notes = Vec::new();
+    played.read(last, 0, |message| match message {
+        MidiMessage::NoteOn { note, velocity, .. } => notes.push((true, note, velocity)),
+        MidiMessage::NoteOff { note, .. } => notes.push((false, note, 0)),
+        other => panic!("not a note: {other:?}"),
+    });
+    notes
+}
+
+#[test]
+fn presses_glissandi_and_releases_reach_the_audio_thread() {
+    for scale in [1.0, 1.5, 2.0] {
+        let (mut ui, played, _) = wired(scale);
+        let mut last = HeardKeys::new();
+        let c4 = ui.get(Role::Button, "C4");
+        let e4 = ui.get(Role::Button, "E4");
+        let y = c4.bounds.bottom() - 5.0;
+
+        // A press near the foot: loud, and held until released.
+        ui.press(Point::new(c4.center().x, y));
+        let first = heard(&played, &mut last);
+        assert_eq!(first.len(), 1, "{scale}x: {first:?}");
+        let (on, note, velocity) = first[0];
+        assert!(on && note == 60 && velocity > 110, "{scale}x: {first:?}");
+        assert!(heard(&played, &mut last).is_empty());
+
+        // A glissando to E4, read by the audio thread at every step.
+        let mut notes = Vec::new();
+        for step in 1..=10 {
+            let x = c4.center().x + (e4.center().x - c4.center().x) * step as f32 / 10.0;
+            ui.move_to(Point::new(x, y));
+            notes.extend(heard(&played, &mut last));
+        }
+        let keys: Vec<(bool, u8)> = notes.iter().map(|&(on, note, _)| (on, note)).collect();
+        assert_eq!(
+            keys,
+            [(false, 60), (true, 62), (false, 62), (true, 64)],
+            "{scale}x"
+        );
+        assert_eq!(played.held().iter().collect::<Vec<_>>(), [64]);
+
+        // Released outside the widget: the note stops.
+        ui.move_to(Point::new(e4.center().x, SIZE.height + 40.0));
+        ui.release(Point::new(e4.center().x, SIZE.height + 40.0));
+        assert_eq!(heard(&played, &mut last), [(false, 64, 0)], "{scale}x");
+        assert!(played.held().is_empty());
+
+        // A tap shorter than an audio block is still heard, whole.
+        ui.click(Point::new(e4.center().x, e4.bounds.y + 0.1));
+        assert_eq!(
+            heard(&played, &mut last),
+            [(true, 64, 1), (false, 64, 0)],
+            "{scale}x"
+        );
+    }
+}
+
+#[test]
+fn the_letters_and_assistive_technology_play_into_the_audio_thread_too() {
+    let (mut ui, played, _) = wired(1.0);
+    let mut last = HeardKeys::new();
+    ui.click(ui.get(Role::Button, "C3").center());
+    let _ = heard(&played, &mut last);
+    assert!(letter(&mut ui, 'a', true));
+    assert_eq!(heard(&played, &mut last), [(true, 60, 100)]);
+    assert!(letter(&mut ui, 'a', false));
+    assert_eq!(heard(&played, &mut last), [(false, 60, 0)]);
+    let g3 = ui.get(Role::Button, "G3");
+    assert!(ui.act(&g3, Action::Press));
+    assert_eq!(heard(&played, &mut last), [(true, 55, 100)]);
+    // Closing the interface stops what it holds, for the audio too.
+    drop(ui);
+    assert_eq!(heard(&played, &mut last), [(false, 55, 0)]);
+}
+
+#[test]
+fn keys_the_audio_thread_says_sound_are_lit_at_every_scale() {
+    let palette = manguebyte_ui::Theme::dark().palette;
+    let (accent, white) = (palette.accent, palette.key_white);
+    for scale in [1.0, 1.25, 2.0] {
+        let (mut ui, _, sounding) = wired(scale);
+        let keys = ui.get(Role::Group, "Keys");
+        let pixel = |ui: &Harness, at: Point| {
+            ui.pixels()
+                .pixel((at.x * scale) as u32, (at.y * scale) as u32)
+                .map(|p| p.to_array())
+        };
+        let near = |p: Option<[u8; 4]>, c: Color| {
+            p.is_some_and(|p| {
+                p[0].abs_diff(c.r) <= 12 && p[1].abs_diff(c.g) <= 12 && p[2].abs_diff(c.b) <= 12
+            })
+        };
+        let d4 = ui.get(Role::Button, "D4");
+        let low = Point::new(d4.center().x, d4.bounds.bottom() - 6.0);
+        assert!(near(pixel(&ui, low), white), "{scale}x");
+
+        // A note from the host, on any channel, as the audio thread
+        // writes it.
+        sounding.note_on(9, 62, 100);
+        let summary = ui.frame();
+        assert!(summary.painted > 0);
+        assert!(near(pixel(&ui, low), accent), "{scale}x");
+        assert_eq!(
+            ui.get(Role::Button, "D4").value_text(),
+            Some("up, sounding")
+        );
+        assert!(
+            ui.last_damage()
+                .iter()
+                .all(|damage| keys.device.contains_rect(damage)),
+            "{scale}x: {:?}",
+            ui.last_damage()
+        );
+        assert!(ui.pixels() == &ui.render_fresh(), "{scale}x lit");
+
+        // Nothing changed: nothing drawn.
+        assert_eq!(ui.frame().damaged, 0);
+
+        // Released under the sustain pedal, it sounds on, lit; lifting
+        // the pedal puts it out.
+        sounding.set_sustain(9, true);
+        sounding.note_off(9, 62);
+        assert_eq!(ui.frame().damaged, 0);
+        sounding.set_sustain(9, false);
+        ui.frame();
+        assert!(near(pixel(&ui, low), white), "{scale}x");
+        assert_eq!(ui.get(Role::Button, "D4").value_text(), Some("up"));
+        assert!(ui.pixels() == &ui.render_fresh(), "{scale}x out");
     }
 }

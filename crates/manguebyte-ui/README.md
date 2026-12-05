@@ -70,7 +70,11 @@ Documentation: <https://docs.rs/manguebyte-ui>
 - Audio widgets: `waveform_view` (a sample drawn from a multi-resolution
   `Waveform` summary, with zoom, markers, a selection and a playhead),
   `piano_keyboard` (notes from the pointer and the computer's letters,
-  keys lit and ranges marked by the application), `envelope` (an ADSR
+  keys lit and ranges marked by the application; `play_into` plays a
+  plugin's voices through `manguebyte-midi`'s `PlayedKeys`, which the audio
+  thread reads without locking or allocating, and `light_from` lights the
+  notes a `manguebyte-midi` `KeyboardState` says are sounding, ADR 0031),
+  `envelope` (an ADSR
   editor bound to four parameters) and `zone_map` (zones of keys by
   velocities, lined up with a keyboard over the same `KeySpan`, made by
   dropping samples). What they change is polled from their states.

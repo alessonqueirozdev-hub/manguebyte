@@ -17,6 +17,10 @@ manguebyte-core.workspace = true
 # dependency of `manguebyte-plugin`, so nothing new is built.
 manguebyte-dsp.workspace = true
 manguebyte-gfx.workspace = true
+# Only for the keyboard state the audio thread writes and the keys played
+# on screen it reads (`manguebyte_midi::keyboard`). Already a dependency of
+# `manguebyte-plugin`, so nothing new is built.
+manguebyte-midi.workspace = true
 manguebyte-params.workspace = true
 # Only for the editor contract (`manguebyte_plugin::editor`): gestures, the
 # context an editor reaches its host through, and key events. The interface

@@ -14,7 +14,9 @@
 //! - [`mod@mpe`]: MIDI Polyphonic Expression. Zones, the channel allocator
 //!   a sender needs and the note tracker a receiver needs.
 //! - [`mod@keyboard`]: which keys are down, with the sustain pedal, in a
-//!   form a user interface can read while the audio thread writes it.
+//!   form a user interface can read while the audio thread writes it; and
+//!   the keys played on an on-screen keyboard, in a form the audio thread
+//!   reads as notes while the interface writes it.
 //!
 //! MIDI 2.0:
 //!

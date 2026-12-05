@@ -26,6 +26,10 @@
 //! assert_eq!(keyboard.velocity(0, 64), 80);
 //! assert_eq!(keyboard.keys_down(0).iter().collect::<Vec<_>>(), [60, 64]);
 //! ```
+//!
+//! [`PlayedKeys`] goes the other way: an on-screen keyboard presses and
+//! releases keys in it, and the audio thread reads what changed, once per
+//! block, as note messages, with nothing to lock, allocate or fill up.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
@@ -486,6 +490,257 @@ impl Default for KeyboardState {
     }
 }
 
+/// A key's velocity, in the low seven bits of its word in [`PlayedKeys`].
+const PLAYED_VELOCITY: u32 = 0x7F;
+/// Whether the key is held, the next bit up.
+const PLAYED_HELD: u32 = 0x80;
+/// One strike, counted in the 24 bits above: the key's word changes with
+/// every press, even when the key was held before and after.
+const PLAYED_STRIKE: u32 = 0x100;
+
+/// The keys a person plays on an on-screen keyboard, for the audio thread
+/// to hear.
+///
+/// The interface [`press`](Self::press)es and [`release`](Self::release)s
+/// keys; the audio thread [`read`](Self::read)s, once per block, what
+/// changed since it last looked, as note-on and note-off messages. It is
+/// state, not a queue: nothing can fill up while the audio thread is not
+/// running (a plugin deactivated, a device closed), and the note-off of a
+/// key let go is never lost. Every method takes `&self`, never locks or
+/// allocates, and [`read`](Self::read) is wait-free: at most 129 atomic
+/// loads, and one when nothing changed. Share it in an
+/// [`Arc`](std::sync::Arc).
+///
+/// Each key is one 32-bit word holding its velocity, whether it is held
+/// and how many times it was struck, so a reader gets all three at one
+/// instant. Counting strikes is what keeps a tap shorter than a block: a
+/// key pressed and released between two reads is heard as a note-on and
+/// a note-off together, and a key released and pressed again as a
+/// note-off and a new note-on.
+///
+/// ```
+/// use manguebyte_midi::MidiMessage;
+/// use manguebyte_midi::keyboard::{HeardKeys, PlayedKeys};
+///
+/// let keys = PlayedKeys::new();
+/// // The interface's thread:
+/// keys.press(60, 100);
+/// keys.press(64, 90);
+/// keys.release(64);
+///
+/// // The audio thread, once per block, with what it last heard:
+/// let mut heard = HeardKeys::new();
+/// let mut messages = Vec::new();
+/// keys.read(&mut heard, 0, |message| messages.push(message));
+/// assert_eq!(
+///     messages,
+///     [
+///         MidiMessage::NoteOn { channel: 0, note: 60, velocity: 100 },
+///         MidiMessage::NoteOn { channel: 0, note: 64, velocity: 90 },
+///         MidiMessage::NoteOff { channel: 0, note: 64, velocity: 0 },
+///     ]
+/// );
+/// // Nothing new: nothing heard.
+/// messages.clear();
+/// keys.read(&mut heard, 0, |message| messages.push(message));
+/// assert!(messages.is_empty());
+/// ```
+///
+/// # Limits
+///
+/// Several strikes of one key between two reads are heard as one. Keys
+/// changed during a read may be heard in that read or the next. Notes are
+/// heard in the order of their keys within one read, not in the order
+/// they were played, and all on the frame the reader chooses: the
+/// interface has no clock shared with the audio.
+pub struct PlayedKeys {
+    keys: [AtomicU32; 128],
+    /// Counts every change, so that a reader with nothing new to hear
+    /// makes one load.
+    changes: AtomicU32,
+}
+
+impl PlayedKeys {
+    /// No key held.
+    pub const fn new() -> Self {
+        Self {
+            keys: [const { AtomicU32::new(0) }; 128],
+            changes: AtomicU32::new(0),
+        }
+    }
+
+    /// Presses `note` (taken modulo 128) at `velocity` (1 to 127; 0 is
+    /// taken as 1, as a note-on at 0 would be a note-off). A key already
+    /// held is struck again.
+    pub fn press(&self, note: u8, velocity: u8) {
+        let velocity = u32::from(velocity.clamp(1, 127));
+        let cell = &self.keys[usize::from(note & 0x7F)];
+        // One writer at a time in practice (the interface's thread); the
+        // loop keeps two from losing a strike if there are more.
+        let mut word = cell.load(Ordering::Relaxed);
+        loop {
+            let struck = (word & !0xFF).wrapping_add(PLAYED_STRIKE) | PLAYED_HELD | velocity;
+            match cell.compare_exchange_weak(word, struck, Ordering::Release, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(now) => word = now,
+            }
+        }
+        self.changes.fetch_add(1, Ordering::Release);
+    }
+
+    /// Releases `note` (taken modulo 128). Nothing changes if it was not
+    /// held.
+    pub fn release(&self, note: u8) {
+        let cell = &self.keys[usize::from(note & 0x7F)];
+        if cell.fetch_and(!PLAYED_HELD, Ordering::Release) & PLAYED_HELD != 0 {
+            self.changes.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    /// Releases every key.
+    pub fn release_all(&self) {
+        for note in 0..128 {
+            self.release(note);
+        }
+    }
+
+    /// Whether `note` is held.
+    pub fn is_held(&self, note: u8) -> bool {
+        note < 128 && self.keys[usize::from(note)].load(Ordering::Relaxed) & PLAYED_HELD != 0
+    }
+
+    /// The keys held.
+    pub fn held(&self) -> KeySet {
+        let mut set = KeySet::new();
+        for note in 0..128u8 {
+            if self.is_held(note) {
+                set.insert(note);
+            }
+        }
+        set
+    }
+
+    /// What a reader that starts listening now has heard: every key as it
+    /// is, so that its first [`read`](Self::read) hears only what comes
+    /// after. A key held now is taken as heard, and its release will be
+    /// heard as a note-off.
+    pub fn heard_now(&self) -> HeardKeys {
+        let mut heard = HeardKeys::new();
+        heard.changes = self.changes.load(Ordering::Acquire);
+        for (word, cell) in heard.keys.iter_mut().zip(&self.keys) {
+            *word = cell.load(Ordering::Acquire);
+        }
+        heard
+    }
+
+    /// Calls `heard` with a note-on or a note-off on `channel` for each
+    /// change since `last` was last brought up to date, oldest key first,
+    /// and brings it up to date. Wait-free and real-time safe.
+    ///
+    /// A key struck since gives a note-on, after a note-off if it was
+    /// held when last heard, and before one if it is no longer held. A
+    /// key only released gives a note-off. Note-offs have velocity 0.
+    pub fn read(&self, last: &mut HeardKeys, channel: u8, mut heard: impl FnMut(MidiMessage)) {
+        let changes = self.changes.load(Ordering::Acquire);
+        if changes == last.changes {
+            return;
+        }
+        last.changes = changes;
+        let channel = channel & 0x0F;
+        for (note, (cell, before)) in self.keys.iter().zip(&mut last.keys).enumerate() {
+            let now = cell.load(Ordering::Acquire);
+            if now == *before {
+                continue;
+            }
+            let was_held = *before & PLAYED_HELD != 0;
+            let is_held = now & PLAYED_HELD != 0;
+            let struck = (now ^ *before) & !0xFF != 0;
+            *before = now;
+            let note = note as u8;
+            let off = MidiMessage::NoteOff {
+                channel,
+                note,
+                velocity: 0,
+            };
+            if struck {
+                if was_held {
+                    heard(off);
+                }
+                heard(MidiMessage::NoteOn {
+                    channel,
+                    note,
+                    velocity: (now & PLAYED_VELOCITY) as u8,
+                });
+                if !is_held {
+                    heard(off);
+                }
+            } else if was_held && !is_held {
+                heard(off);
+            }
+        }
+    }
+}
+
+impl Default for PlayedKeys {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl core::fmt::Debug for PlayedKeys {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PlayedKeys")
+            .field("held", &self.held().iter().collect::<SmallList>())
+            .finish()
+    }
+}
+
+/// What a reader of [`PlayedKeys`] last heard: kept by the audio thread
+/// between blocks, so that each [`read`](PlayedKeys::read) gives only what
+/// changed. A plain value, with no allocation; each reader has its own.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HeardKeys {
+    keys: [u32; 128],
+    changes: u32,
+}
+
+impl HeardKeys {
+    /// Nothing heard yet: the first read hears every key held or struck
+    /// since the [`PlayedKeys`] was made. To start from what is held now,
+    /// use [`PlayedKeys::heard_now`].
+    pub const fn new() -> Self {
+        Self {
+            keys: [0; 128],
+            changes: 0,
+        }
+    }
+
+    /// The keys held when last heard.
+    pub fn held(&self) -> KeySet {
+        let mut set = KeySet::new();
+        for (note, word) in self.keys.iter().enumerate() {
+            if word & PLAYED_HELD != 0 {
+                set.insert(note as u8);
+            }
+        }
+        set
+    }
+}
+
+impl Default for HeardKeys {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl core::fmt::Debug for HeardKeys {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HeardKeys")
+            .field("held", &self.held().iter().collect::<SmallList>())
+            .finish()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -894,5 +1149,159 @@ mod tests {
             keyboard.set_sustain(0, true);
         });
         assert_eq!(silent, 0, "silent in {silent} of {reads} reads");
+    }
+
+    fn heard(keys: &PlayedKeys, last: &mut HeardKeys) -> Vec<MidiMessage> {
+        let mut messages = Vec::new();
+        keys.read(last, 3, |message| messages.push(message));
+        messages
+    }
+
+    fn played_on(note: u8, velocity: u8) -> MidiMessage {
+        on(3, note, velocity)
+    }
+
+    fn played_off(note: u8) -> MidiMessage {
+        MidiMessage::NoteOff {
+            channel: 3,
+            note,
+            velocity: 0,
+        }
+    }
+
+    #[test]
+    fn played_keys_are_heard_once_each() {
+        let keys = PlayedKeys::new();
+        let mut last = HeardKeys::new();
+        assert!(heard(&keys, &mut last).is_empty());
+        keys.press(62, 80);
+        keys.press(60, 0);
+        assert!(keys.is_held(60) && keys.is_held(62) && !keys.is_held(61));
+        assert_eq!(
+            heard(&keys, &mut last),
+            [played_on(60, 1), played_on(62, 80)]
+        );
+        assert!(heard(&keys, &mut last).is_empty());
+        assert_eq!(last.held().iter().collect::<Vec<_>>(), [60, 62]);
+        keys.release(62);
+        keys.release(62);
+        keys.release(61);
+        assert_eq!(heard(&keys, &mut last), [played_off(62)]);
+        assert!(heard(&keys, &mut last).is_empty());
+        keys.release_all();
+        assert_eq!(heard(&keys, &mut last), [played_off(60)]);
+        assert!(keys.held().is_empty());
+    }
+
+    #[test]
+    fn a_tap_between_two_reads_and_a_strike_again_are_not_lost() {
+        let keys = PlayedKeys::new();
+        let mut last = HeardKeys::new();
+        keys.press(64, 90);
+        keys.release(64);
+        assert_eq!(heard(&keys, &mut last), [played_on(64, 90), played_off(64)]);
+        keys.press(67, 50);
+        assert_eq!(heard(&keys, &mut last), [played_on(67, 50)]);
+        // Released and struck again before the reader looked: the old note
+        // stops and a new one starts.
+        keys.release(67);
+        keys.press(67, 110);
+        assert_eq!(
+            heard(&keys, &mut last),
+            [played_off(67), played_on(67, 110)]
+        );
+        // Struck again while held, as assistive technology or two hands
+        // might: the same.
+        keys.press(67, 20);
+        assert_eq!(heard(&keys, &mut last), [played_off(67), played_on(67, 20)]);
+        // Many strikes between two reads are heard as one.
+        for _ in 0..5 {
+            keys.release(67);
+            keys.press(67, 100);
+        }
+        keys.release(67);
+        assert_eq!(
+            heard(&keys, &mut last),
+            [played_off(67), played_on(67, 100), played_off(67)]
+        );
+    }
+
+    #[test]
+    fn each_reader_hears_everything_and_a_late_one_from_when_it_starts() {
+        let keys = PlayedKeys::new();
+        let mut first = HeardKeys::new();
+        keys.press(48, 70);
+        keys.press(50, 70);
+        keys.release(50);
+        let mut late = keys.heard_now();
+        let mut second = HeardKeys::new();
+        assert_eq!(
+            heard(&keys, &mut first),
+            [played_on(48, 70), played_on(50, 70), played_off(50)]
+        );
+        assert_eq!(heard(&keys, &mut second), heard_again(&keys));
+        assert!(heard(&keys, &mut late).is_empty());
+        keys.release(48);
+        assert_eq!(heard(&keys, &mut late), [played_off(48)]);
+        assert_eq!(heard(&keys, &mut first), [played_off(48)]);
+        assert!(format!("{keys:?}").contains("[]"));
+    }
+
+    fn heard_again(keys: &PlayedKeys) -> Vec<MidiMessage> {
+        heard(keys, &mut HeardKeys::new())
+    }
+
+    #[test]
+    fn played_keys_read_on_another_thread_end_with_every_key_up() {
+        // The interface plays on one thread while the audio thread reads
+        // on another; whatever the interleaving, every note-on the reader
+        // hears is followed by its note-off, and no key gets two note-ons
+        // in a row.
+        let keys = Arc::new(PlayedKeys::new());
+        let done = Arc::new(AtomicBool::new(false));
+        let reader = {
+            let keys = Arc::clone(&keys);
+            let done = Arc::clone(&done);
+            std::thread::spawn(move || {
+                let mut last = HeardKeys::new();
+                let mut on = [false; 128];
+                let mut fault = None;
+                let mut check = |message: MidiMessage| {
+                    let (note, sounds) = match message {
+                        MidiMessage::NoteOn { note, .. } => (note, true),
+                        MidiMessage::NoteOff { note, .. } => (note, false),
+                        _ => return,
+                    };
+                    // A note-on for a key already on, or a note-off for one
+                    // already off.
+                    if core::mem::replace(&mut on[usize::from(note)], sounds) == sounds {
+                        fault.get_or_insert(note);
+                    }
+                };
+                loop {
+                    let finished = done.load(Ordering::Acquire);
+                    keys.read(&mut last, 0, &mut check);
+                    if finished {
+                        break;
+                    }
+                }
+                (on, fault)
+            })
+        };
+        for round in 0..20_000u32 {
+            let note = 40 + (round % 24) as u8;
+            keys.press(note, 64);
+            if round % 3 != 0 {
+                keys.release(note);
+            }
+            if round % 7 == 0 {
+                keys.release_all();
+            }
+        }
+        keys.release_all();
+        done.store(true, Ordering::Release);
+        let (on, fault) = reader.join().expect("the reader ran");
+        assert_eq!(fault, None);
+        assert!(on.iter().all(|&on| !on));
     }
 }

@@ -9,6 +9,28 @@ break the API.
 
 ### Interface
 
+- The piano keyboard plays a plugin's voices from its editor, and lights the
+  notes the audio thread plays (ADR 0031, issue #7).
+  `manguebyte_midi::keyboard::PlayedKeys` holds the keys played on screen in
+  one atomic word each (velocity, held, a count of strikes): the editor
+  presses and releases them, and the audio thread reads what changed since
+  its last block as note messages with `PlayedKeys::read` and a `HeardKeys`
+  of its own, wait-free, without allocating, with one atomic load when
+  nothing changed. It is a state, not a queue, so nothing fills up while the
+  plugin is not processing and a key let go always ends with a note-off; a
+  tap shorter than a block is heard whole. `PianoKeyboard::play_into` plays
+  into it, and `PianoKeyboard::light_from` lights the keys a
+  `manguebyte_midi::keyboard::KeyboardState` says are sounding, read once per
+  frame and drawn again only when they change. Mangue Pluck's editor has a
+  three-octave keyboard (`EDITOR_KEYS`, and `EDITOR_SIZE` is now 520 by 260)
+  that plays its synth through `Event::from_midi`, the path the host's notes
+  take, and lights the host's notes and its own; with the keyboard untouched
+  its output is the same, sample for sample, as without an editor.
+  `KeySpan::new` is now `const`. Tested headless at scales 1 to 2, with the
+  audio side under the allocation guard (`crates/manguebyte-ui/tests/keyboard.rs`,
+  `realtime.rs`, `crates/manguebyte-midi/tests/realtime.rs`,
+  `plugins/pluck/tests/editor.rs`); not yet played by hand in a host
+  ([TECH_DEBT](docs/TECH_DEBT.md) item 130).
 - Child windows on macOS (ADR 0028, part 2): `Window::open` in
   `manguebyte-window` takes a `Cocoa` parent and puts an `NSView` of its own
   at its top-left corner, with the same handler, events and presenting as on
