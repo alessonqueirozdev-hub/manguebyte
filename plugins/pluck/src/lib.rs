@@ -22,8 +22,10 @@
 //!   anything else;
 //! - one line each to export it as a CLAP, a VST 3, an LV2 plugin and an
 //!   Audio Unit, from the same library;
-//! - a small editor: a title and a knob for each parameter (see
-//!   [`Pluck::editor_spec`]). Mangue Duck's also has a meter and a switch.
+//! - a small editor: a title, a knob for each parameter and a keyboard
+//!   that plays the synth and lights the notes it plays, the host's
+//!   included (see [`Pluck::editor_spec`]). Mangue Duck's has a meter and
+//!   a switch instead.
 //!
 //! Run `scripts/bundle-clap.sh mangue-pluck "Mangue Pluck"` to get a `.clap`
 //! file a host can load, and `scripts/bundle-vst3.sh mangue-pluck
@@ -33,16 +35,22 @@
 
 use std::sync::Arc;
 
+use manguebyte::midi::keyboard::{HeardKeys, KeyboardState as SoundingKeys, PlayedKeys};
 use manguebyte::plugin::{
     Tail,
     editor::{EditorSpec, HostSize},
 };
 use manguebyte::prelude::*;
 use manguebyte_gui::Editor;
-use manguebyte_ui::{IntoView, ParamHandle, column, knob, label, row};
+use manguebyte_ui::{
+    IntoView, KeySpan, KeyboardState, ParamHandle, column, knob, label, piano_keyboard, row,
+};
 
 /// The editor's size at scale 1, in logical pixels.
-pub const EDITOR_SIZE: HostSize = HostSize::new(520, 160);
+pub const EDITOR_SIZE: HostSize = HostSize::new(520, 260);
+
+/// The keys the editor's keyboard shows: three octaves from C3.
+pub const EDITOR_KEYS: KeySpan = KeySpan::new(48, 83);
 
 /// The plugin's parameters.
 pub struct PluckParams {
@@ -618,19 +626,50 @@ impl Effects {
     }
 }
 
+/// Writes a note event of the host's into the keyboard state the editor
+/// lights its keys from. Real-time safe.
+fn show_sounding(sounding: &SoundingKeys, event: &Event) {
+    match event.kind {
+        EventKind::NoteOn { note, velocity } => {
+            // A velocity that is not a number lights the key all the same.
+            let velocity = (velocity * 127.0).round().clamp(1.0, 127.0) as u8;
+            sounding.note_on(note.channel, note.key, velocity);
+        }
+        EventKind::NoteOff { note, .. } | EventKind::NoteChoke { note } => {
+            sounding.note_off(note.channel, note.key);
+        }
+        EventKind::Midi(message) => sounding.process(message),
+        _ => {}
+    }
+}
+
 /// The plugin.
 pub struct Pluck {
     params: Arc<PluckParams>,
     synth: Synth<PluckVoice>,
     effects: Effects,
     sample_rate: f64,
+    /// The keys played on the editor's keyboard, which the audio thread
+    /// hears once per block, and what it last heard.
+    played: Arc<PlayedKeys>,
+    heard: HeardKeys,
+    /// The notes sounding, from the host and from the editor, which the
+    /// audio thread writes and the editor's keyboard lights.
+    sounding: Arc<SoundingKeys>,
 }
 
 impl Pluck {
-    /// The plugin's editor: the plugin's name and a knob for each of its
-    /// six parameters, in the order a host lists them, fixed at
-    /// [`EDITOR_SIZE`] logical pixels. [`Plugin::editor`] returns the same,
-    /// boxed.
+    /// The plugin's editor: the plugin's name, a knob for each of its six
+    /// parameters, in the order a host lists them, and a keyboard over
+    /// [`EDITOR_KEYS`], fixed at [`EDITOR_SIZE`] logical pixels.
+    /// [`Plugin::editor`] returns the same, boxed.
+    ///
+    /// The keyboard plays the synth: the keys it holds go to the audio
+    /// thread through a [`PlayedKeys`], which [`Plugin::process`] reads at
+    /// the start of each block and turns into the same note events the
+    /// host sends. It lights the notes sounding, the host's and its own,
+    /// from a [`KeyboardState`](manguebyte::midi::keyboard::KeyboardState)
+    /// the audio thread writes. Neither side locks or allocates.
     ///
     /// ```
     /// use mangue_pluck::{EDITOR_SIZE, Pluck};
@@ -639,10 +678,12 @@ impl Pluck {
     ///
     /// let spec = Pluck::new().editor_spec();
     /// assert_eq!(spec.size(1.0), EDITOR_SIZE);
-    /// assert_eq!(spec.size(2.0), HostSize::new(1_040, 320));
+    /// assert_eq!(spec.size(2.0), HostSize::new(1_040, 520));
     /// ```
     pub fn editor_spec(&self) -> Editor {
         let params = Arc::clone(&self.params);
+        let played = Arc::clone(&self.played);
+        let sounding = Arc::clone(&self.sounding);
         Editor::new(EDITOR_SIZE, move || {
             let param = |field: fn(&PluckParams) -> &FloatParam| {
                 knob(ParamHandle::new(Arc::clone(&params), field)).flex(1.0)
@@ -659,6 +700,9 @@ impl Pluck {
                 ))
                 .spacing(8.0)
                 .flex(1.0),
+                piano_keyboard("Keyboard", EDITOR_KEYS, KeyboardState::new())
+                    .play_into(Arc::clone(&played))
+                    .light_from(Arc::clone(&sounding)),
             ))
             .spacing(8.0)
             .padding(12.0)
@@ -685,6 +729,9 @@ impl Plugin for Pluck {
             effects: Effects::new(&params),
             params,
             sample_rate: 0.0,
+            played: Arc::new(PlayedKeys::new()),
+            heard: HeardKeys::new(),
+            sounding: Arc::new(SoundingKeys::new()),
         }
     }
 
@@ -699,6 +746,18 @@ impl Plugin for Pluck {
     }
 
     fn process(&mut self, buffer: &mut AudioBuffer<f32>, context: &ProcessContext<'_, f32>) {
+        // Keys played on the editor's keyboard start or stop on the
+        // block's first frame, as the host's notes would there. With none
+        // played this is one atomic load.
+        let (synth, sounding) = (&mut self.synth, &*self.sounding);
+        self.played.read(&mut self.heard, 0, |message| {
+            sounding.process(message);
+            synth.handle_event(&Event::from_midi(0, message));
+        });
+        // The host's notes light the editor's keys.
+        for event in context.events.iter() {
+            show_sounding(sounding, event);
+        }
         // The synth follows the events, so notes and automation of the
         // voice parameters land on their exact frame. So do the effects.
         self.synth.process_with(buffer, context);
@@ -716,6 +775,9 @@ impl Plugin for Pluck {
     fn reset(&mut self) {
         self.synth.reset();
         self.effects.reset(&self.params);
+        // The voices are silent: so are the keys lit. A key the editor
+        // still holds stays silent until it is struck again.
+        self.sounding.reset();
     }
 
     fn latency_samples(&self) -> usize {

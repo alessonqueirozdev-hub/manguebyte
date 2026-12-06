@@ -898,6 +898,7 @@ dependencies = [
  "manguebyte-core",
  "manguebyte-dsp",
  "manguebyte-gfx",
+ "manguebyte-midi",
  "manguebyte-params",
  "manguebyte-plugin",
 ]

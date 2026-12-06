@@ -1,10 +1,14 @@
 //! A piano keyboard that plays notes from the pointer and the computer's
 //! keys, and shows the notes the application says are sounding and the
-//! key ranges it marks.
+//! key ranges it marks. In a plugin it plays the voices and lights the
+//! notes the audio thread plays, through `manguebyte-midi`'s lock-free
+//! states (ADR 0031).
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use manguebyte_gfx::{Align, Circle, Color, Point, Radii, Rect, RoundedRect, Scene, Shadow, Size};
+
+use manguebyte_midi::keyboard::{KeySet, KeyboardState as SoundingKeys, PlayedKeys};
 
 use super::keys::{KeySpan, is_black, note_name};
 use super::{device_px, focus_ring, glow_fill, line, snap_px, value_style, vertical};
@@ -248,14 +252,18 @@ type Names = Box<dyn Fn(u8) -> String>;
 ///   move the key the keyboard is on, Up and Down by an octave, and Space
 ///   plays it while held.
 /// - Notes the application lights with
-///   [`KeyboardState::set_sounding`] are drawn in the accent colour, as
-///   are the keys held down; ranges it marks are bars in a strip along the
-///   top, with a dot on their root key.
+///   [`KeyboardState::set_sounding`], or the audio thread through
+///   [`light_from`](PianoKeyboard::light_from), are drawn in the accent
+///   colour, as are the keys held down; ranges it marks are bars in a
+///   strip along the top, with a dot on their root key.
 ///
 /// What is played is polled from the [`KeyboardState`] as
 /// [`NoteEvent`]s: a note on when a key goes down, a note off when it
-/// comes up, never two ons for one key however many ways it is held.
-/// Closing the interface stops every note it still holds.
+/// comes up, never two ons for one key however many ways it is held. With
+/// [`play_into`](PianoKeyboard::play_into) the same notes are pressed and
+/// released in a [`PlayedKeys`] the audio thread reads, which is how a
+/// plugin's editor plays its voices. Closing the interface stops every
+/// note it still holds.
 ///
 /// For assistive technology each key is a [`Role::Button`] named by its
 /// note (C4 for middle C, or names of the application's own through
@@ -287,6 +295,11 @@ pub struct PianoKeyboard {
     /// the key it left, fading out.
     hover_key: Option<(u8, Animated<f32>)>,
     fading: Option<(u8, Animated<f32>)>,
+    /// Where the keys held are played for the audio thread, if anywhere.
+    played: Option<Arc<PlayedKeys>>,
+    /// The keyboard state the audio thread writes, and the keys it said
+    /// were sounding when last read.
+    sounding: Option<(Arc<SoundingKeys>, KeySet)>,
 }
 
 /// A keyboard called `name` over `span`, sharing what it plays and shows
@@ -352,6 +365,8 @@ pub fn piano_keyboard_named(
         version: None,
         hover_key: None,
         fading: None,
+        played: None,
+        sounding: None,
     }
 }
 
@@ -397,6 +412,80 @@ impl PianoKeyboard {
     pub fn letter_velocity(mut self, velocity: u8) -> PianoKeyboard {
         self.letter_velocity = velocity.clamp(1, 127);
         self
+    }
+
+    /// The same keyboard, also pressing and releasing the keys it holds
+    /// in `keys`, which the audio thread reads once per block with
+    /// [`PlayedKeys::read`]: the way a plugin's editor plays its own
+    /// voices, with nothing to poll on the interface's side and nothing
+    /// the audio thread locks or allocates.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use manguebyte_gfx::Size;
+    /// use manguebyte_midi::MidiMessage;
+    /// use manguebyte_midi::keyboard::{HeardKeys, PlayedKeys};
+    /// use manguebyte_ui::testing::Harness;
+    /// use manguebyte_ui::{KeySpan, KeyboardState, Role, piano_keyboard};
+    ///
+    /// let keys = Arc::new(PlayedKeys::new());
+    /// let view = piano_keyboard("Keys", KeySpan::new(48, 71), KeyboardState::new())
+    ///     .play_into(Arc::clone(&keys));
+    /// let mut ui = Harness::new(view, Size::new(280.0, 90.0), 1.0);
+    /// ui.frame();
+    /// ui.press(ui.get(Role::Button, "C4").center());
+    ///
+    /// // On the audio thread, once per block:
+    /// let mut last = HeardKeys::new();
+    /// let mut heard = Vec::new();
+    /// keys.read(&mut last, 0, |message| heard.push(message));
+    /// assert!(matches!(heard[..], [MidiMessage::NoteOn { note: 60, .. }]));
+    /// ```
+    #[must_use]
+    pub fn play_into(mut self, keys: Arc<PlayedKeys>) -> PianoKeyboard {
+        self.played = Some(keys);
+        self
+    }
+
+    /// The same keyboard, also lighting the keys `keys` says are sounding
+    /// on any channel: the [`KeyboardState`](manguebyte_midi::keyboard::KeyboardState)
+    /// of `manguebyte-midi`, which the audio thread writes from the notes
+    /// it plays without locking or allocating. The keyboard reads it once
+    /// per frame, and draws again only when what sounds changes.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use manguebyte_gfx::Size;
+    /// use manguebyte_midi::keyboard::KeyboardState as Sounding;
+    /// use manguebyte_ui::testing::Harness;
+    /// use manguebyte_ui::{KeySpan, KeyboardState, Role, piano_keyboard};
+    ///
+    /// let sounding = Arc::new(Sounding::new());
+    /// let view = piano_keyboard("Keys", KeySpan::new(48, 71), KeyboardState::new())
+    ///     .light_from(Arc::clone(&sounding));
+    /// let mut ui = Harness::new(view, Size::new(280.0, 90.0), 1.0);
+    /// // On the audio thread, as notes come in:
+    /// sounding.note_on(0, 64, 100);
+    /// ui.frame();
+    /// assert_eq!(ui.get(Role::Button, "E4").value_text(), Some("up, sounding"));
+    /// ```
+    #[must_use]
+    pub fn light_from(mut self, keys: Arc<SoundingKeys>) -> PianoKeyboard {
+        self.sounding = Some((keys, KeySet::new()));
+        self
+    }
+
+    /// Whether `note` is lit as sounding: said by the application through
+    /// [`KeyboardState::set_sounding`], or by the audio thread through
+    /// [`light_from`](Self::light_from).
+    fn is_sounding(&self, note: u8, inner: &KeysInner) -> bool {
+        inner.sounding[usize::from(note)]
+            || self
+                .sounding
+                .as_ref()
+                .is_some_and(|(_, set)| set.contains(note))
     }
 
     /// The state it shares with the application.
@@ -456,6 +545,9 @@ impl PianoKeyboard {
         };
         *holds = holds.saturating_add(1);
         if *holds == 1 {
+            if let Some(played) = &self.played {
+                played.press(note, velocity);
+            }
             self.state.change(|inner| {
                 inner.down[usize::from(note)] = true;
                 inner.events.push(NoteEvent::On { note, velocity });
@@ -473,6 +565,9 @@ impl PianoKeyboard {
         }
         *holds -= 1;
         if *holds == 0 {
+            if let Some(played) = &self.played {
+                played.release(note);
+            }
             self.state.change(|inner| {
                 inner.down[usize::from(note)] = false;
                 inner.events.push(NoteEvent::Off { note });
@@ -597,7 +692,7 @@ impl PianoKeyboard {
     fn key_value(&self, note: u8, inner: &KeysInner) -> String {
         let index = usize::from(note);
         let mut value = String::from(if inner.down[index] { "down" } else { "up" });
-        if inner.sounding[index] {
+        if self.is_sounding(note, inner) {
             value.push_str(", sounding");
         }
         if inner.ranges.iter().any(|range| range.root == Some(note)) {
@@ -655,6 +750,13 @@ impl Widget for PianoKeyboard {
             self.version = Some(version);
             cx.request_paint();
         }
+        if let Some((keys, shown)) = &mut self.sounding {
+            let now = keys.sounding_on_any_channel();
+            if now != *shown {
+                *shown = now;
+                cx.request_paint();
+            }
+        }
         for (_, amount) in [&mut self.hover_key, &mut self.fading]
             .into_iter()
             .flatten()
@@ -685,10 +787,7 @@ impl Widget for PianoKeyboard {
         let inner = self.state.lock();
         let gap = device_px(1.0, scale);
         let palette = &theme.palette;
-        let lit = |note: u8| {
-            let index = usize::from(note);
-            inner.down[index] || inner.sounding[index]
-        };
+        let lit = |note: u8| inner.down[usize::from(note)] || self.is_sounding(note, &inner);
         let (hover_key, fading) = (self.hover_key, self.fading);
         let hover_of = |note: u8| {
             [hover_key, fading]

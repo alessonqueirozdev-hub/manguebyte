@@ -10,7 +10,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use manguebyte_midi::keyboard::KeyboardState;
+use manguebyte_midi::keyboard::{HeardKeys, KeyboardState, PlayedKeys};
 use manguebyte_midi::mpe::{ChannelAllocator, Configuration, NoteTracker, Zone, ZoneKind};
 use manguebyte_midi::rpn::{Parameter, RpnDecoder, RpnEncoder};
 use manguebyte_midi::translate::{
@@ -339,6 +339,36 @@ fn the_keyboard_state_does_not_use_the_heap() {
         keyboard.reset();
     });
     assert!(seen > 0);
+}
+
+#[test]
+fn keys_played_on_screen_are_played_and_heard_without_the_heap() {
+    // Both sides: the interface pressing and releasing, and the audio
+    // thread reading what changed and showing it in a keyboard state.
+    let keys = PlayedKeys::new();
+    let shown = KeyboardState::new();
+    let mut last = HeardKeys::new();
+    let mut heard = 0usize;
+    assert_no_heap_use("keys played on screen", || {
+        for round in 0..20_000u32 {
+            let note = (round * 7 % 128) as u8;
+            keys.press(note, (round % 128) as u8);
+            if round % 2 == 0 {
+                keys.release(note);
+            }
+            if round % 5 == 0 {
+                keys.read(&mut last, 0, |message| {
+                    shown.process(message);
+                    heard += 1;
+                });
+            }
+        }
+        keys.release_all();
+        keys.read(&mut last, 0, |message| shown.process(message));
+        let _ = (keys.held(), last.held(), keys.heard_now());
+    });
+    assert!(heard > 0);
+    assert!(shown.keys_down_on_any_channel().is_empty());
 }
 
 #[test]
