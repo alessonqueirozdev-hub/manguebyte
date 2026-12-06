@@ -135,7 +135,7 @@ mod macos {
     /// window): two plugin crates in one executable would clash on their
     /// exported entry points, so Mangue Pluck's constants are not named.
     const PLUGINS: [(&str, &str, (u32, u32)); 2] = [
-        ("mangue_pluck", "org.manguebyte.pluck", (520, 160)),
+        ("mangue_pluck", "org.manguebyte.pluck", (520, 260)),
         ("mangue_duck", "org.manguebyte.duck", (440, 210)),
     ];
 
