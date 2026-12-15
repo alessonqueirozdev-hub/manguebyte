@@ -14,7 +14,9 @@ folder="$(cd "${2:?usage: lv2lint.sh <lv2lint> <folder>}" && pwd)"
 failed=0
 checked=0
 for bundle in "$folder"/*.lv2; do
-    for uri in $(grep -oE '<[^>]+>[[:space:]]+a[[:space:]]+lv2:Plugin' "$bundle/manifest.ttl" | grep -oE '<[^>]+>' | tr -d '<>'); do
+    # The manifest starts each plugin's entry with its URI, in angle brackets,
+    # alone at the start of a line.
+    for uri in $(grep -oE '^<[^>]+>' "$bundle/manifest.ttl" | tr -d '<>'); do
         checked=$((checked + 1))
         echo "::group::$uri"
         if "$lint" -Mpack -I "$bundle/" ${LV2LINT_OPTIONS:-} "$uri"; then
