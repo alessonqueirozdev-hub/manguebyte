@@ -1511,6 +1511,12 @@ impl<P: Plugin> Instance<P> {
                 let Some(event) = (unsafe { read::<clap_event_param_value>(header) }) else {
                     return;
                 };
+                // A value that is not a finite number is not a value: the
+                // event is dropped here, as the AU and LV2 wrappers do, so
+                // that no plugin has to defend itself against it.
+                if !event.value.is_finite() {
+                    return;
+                }
                 let (Some(index), Some(param)) =
                     (self.index_of(event.param_id), self.param(event.param_id))
                 else {
@@ -1550,6 +1556,10 @@ impl<P: Plugin> Instance<P> {
                 let Some(event) = (unsafe { read::<clap_event_param_mod>(header) }) else {
                     return;
                 };
+                // As for a value: an amount that is not a number is dropped.
+                if !event.amount.is_finite() {
+                    return;
+                }
                 let (Some(index), Some(param)) =
                     (self.index_of(event.param_id), self.param(event.param_id))
                 else {
@@ -1982,6 +1992,10 @@ unsafe extern "C" fn params_flush<P: Plugin>(
                 // A value for one note is not the parameter's value, and
                 // with no block there is no note for it to reach.
                 if event.note_id >= 0 || event.key >= 0 {
+                    return;
+                }
+                // Not a finite number: dropped, as in `convert`.
+                if !event.value.is_finite() {
                     return;
                 }
                 let (Some(index), Some(param)) = (
