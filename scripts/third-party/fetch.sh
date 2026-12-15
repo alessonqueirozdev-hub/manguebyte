@@ -20,14 +20,19 @@ hash_of() {
     if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
+# The 7-Zip program: `7z` (p7zip, and the Windows runners) or `7zz`.
+seven_zip() {
+    if command -v 7z >/dev/null; then 7z "$@"; else 7zz "$@"; fi
+}
+
 unpack() {
     local archive="$1" into="$2"
     mkdir -p "$into"
     case "$archive" in
         *.zip)
-            if command -v unzip >/dev/null; then unzip -q -o "$archive" -d "$into"; else 7z x -y -o"$into" "$archive" >/dev/null; fi ;;
+            if command -v unzip >/dev/null; then unzip -q -o "$archive" -d "$into"; else seven_zip x -y -o"$into" "$archive" >/dev/null; fi ;;
         *.tar.gz) tar -xzf "$archive" -C "$into" ;;
-        *.7z) 7z x -y -o"$into" "$archive" >/dev/null ;;
+        *.7z) seven_zip x -y -o"$into" "$archive" >/dev/null ;;
         *) echo "unknown archive kind: $archive" >&2; return 1 ;;
     esac
 }
