@@ -378,6 +378,21 @@ of a run no budget touched.
   reads and writes of every parameter type
   (`crates/manguebyte-params/tests/realtime.rs`, TECH_DEBT item 3).
 
+### Checks in CI
+
+- Fuzz targets for every parser of bytes someone else made (`fuzz/`,
+  TECH_DEBT item 2): audio files, peak caches, MIDI files and streams,
+  SFZ, state documents, saved parameter state, OSC and LV2 Turtle. A CI job
+  fuzzes each for 30 s from a seeded, cached corpus; another replays the
+  seeds and every input that once failed on stable.
+- Benchmarks in CI (item 4): `cargo run --release -p manguebyte --example
+  perf --no-default-features --features sampler` times filters, the FFT,
+  convolution, an oversampler, a reverb, sampler voices and a graph against
+  `benchmarks/baseline.json`; the `perf` job fails at 1.5 times a baseline
+  and keeps its numbers as an artifact.
+- `cargo deny` also checks security advisories (item 5), on every change
+  and every week.
+
 ## [0.2.0] - 2026-11-12
 
 The second release on crates.io: 27 crates, two of them new,

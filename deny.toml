@@ -1,4 +1,4 @@
-# cargo-deny configuration. CI runs `cargo deny check licenses` with it.
+# cargo-deny configuration. CI runs `cargo deny check licenses` and `cargo deny check advisories` with it.
 # https://embarkstudios.github.io/cargo-deny/
 
 [graph]
@@ -47,3 +47,19 @@ exceptions = [
 # The example plugins are not published; their licence is the
 # workspace's anyway.
 ignore = true
+
+[advisories]
+version = 2
+# The RustSec database, fetched when the check runs.
+db-path = "~/.cargo/advisory-dbs"
+db-urls = ["https://github.com/rustsec/advisory-db"]
+# A yanked version is one its author withdrew, usually for a reason that
+# matters.
+yanked = "deny"
+# A crate that is unmaintained is a finding when the workspace depends on
+# it directly; one a dependency pulls in is not ours to replace.
+unmaintained = "workspace"
+# An advisory is ignored only by listing it here, with the reason and what
+# would end it, so that the list is what is still owed:
+#   { id = "RUSTSEC-0000-0000", reason = "..." },
+ignore = []

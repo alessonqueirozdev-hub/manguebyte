@@ -1,0 +1,169 @@
+[package]
+name = "manguebyte-fuzz"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Coverage-guided fuzz targets for the file parsers of the Manguebyte Audio Framework (not published)."
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not a member of the framework's workspace: it has its own lock file and is
+# built only by the fuzzing job, with a nightly toolchain, or by its replay
+# test, which runs on stable.
+[workspace]
+
+[features]
+# `libfuzzer-sys` needs a nightly toolchain and a C++ compiler, so the
+# fuzz targets are built only when this is on (`cargo fuzz run` is given it
+# by the CI job and by `fuzz/run.sh`). The functions they call, and the
+# replay test, build without it, on stable.
+fuzzing = ["dep:libfuzzer-sys"]
+
+[dependencies]
+libfuzzer-sys = { version = "0.4", optional = true }
+manguebyte-core = { path = "../crates/manguebyte-core" }
+manguebyte-formats = { path = "../crates/manguebyte-formats" }
+manguebyte-host = { path = "../crates/manguebyte-host" }
+manguebyte-midi = { path = "../crates/manguebyte-midi" }
+manguebyte-osc = { path = "../crates/manguebyte-osc" }
+manguebyte-params = { path = "../crates/manguebyte-params" }
+manguebyte-sampler = { path = "../crates/manguebyte-sampler" }
+manguebyte-state = { path = "../crates/manguebyte-state" }
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "wav"
+path = "fuzz_targets/wav.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing"]
+
+[[bin]]
+name = "aiff"
+path = "fuzz_targets/aiff.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing"]
+
+[[bin]]
+name = "flac"
+path = "fuzz_targets/flac.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing"]
+
+[[bin]]
+name = "mp3"
+path = "fuzz_targets/mp3.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing"]
+
+[[bin]]
+name = "vorbis"
+path = "fuzz_targets/vorbis.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing"]
+
+[[bin]]
+name = "opus"
+path = "fuzz_targets/opus.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing"]
+
+[[bin]]
+name = "audio_reader"
+path = "fuzz_targets/audio_reader.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing"]
+
+[[bin]]
+name = "thumbnail_cache"
+path = "fuzz_targets/thumbnail_cache.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing"]
+
+[[bin]]
+name = "midi_file"
+path = "fuzz_targets/midi_file.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing"]
+
+[[bin]]
+name = "midi_ci"
+path = "fuzz_targets/midi_ci.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing"]
+
+[[bin]]
+name = "sfz"
+path = "fuzz_targets/sfz.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing"]
+
+[[bin]]
+name = "state_text"
+path = "fuzz_targets/state_text.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing"]
+
+[[bin]]
+name = "state_binary"
+path = "fuzz_targets/state_binary.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing"]
+
+[[bin]]
+name = "param_state"
+path = "fuzz_targets/param_state.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing"]
+
+[[bin]]
+name = "osc"
+path = "fuzz_targets/osc.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing"]
+
+[[bin]]
+name = "lv2_turtle"
+path = "fuzz_targets/lv2_turtle.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing"]
