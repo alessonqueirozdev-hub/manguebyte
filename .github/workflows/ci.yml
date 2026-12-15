@@ -730,6 +730,10 @@ jobs:
     runs-on: ubuntu-latest
     # Sixteen targets at half a minute each, and the build.
     timeout-minutes: 45
+    env:
+      # Nightly's new warnings are not this job's business, and cargo-fuzz
+      # adds its own flags to this one.
+      RUSTFLAGS: ""
     steps:
       - uses: actions/checkout@v4
       # libFuzzer's instrumentation is a nightly feature, so this job is the
