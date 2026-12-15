@@ -22,6 +22,7 @@ if [ "$(uname -s)" = Linux ]; then
     run=(xvfb-run -a -s "-screen 0 1280x1024x24" "$program")
 fi
 
+"${run[@]}" --help || true
 failed=0
 checked=0
 for plugin in "$plugins"/*."$kind"; do
@@ -29,9 +30,8 @@ for plugin in "$plugins"/*."$kind"; do
     checked=$((checked + 1))
     echo "::group::$plugin"
     # Level 5 is the one pluginval recommends for a host that is not picky;
-    # level 10 adds the longest tests. --validate-in-process keeps the log in
-    # one place.
-    if "${run[@]}" --strictness-level "${PLUGINVAL_LEVEL:-5}" --validate-in-process --verbose "$plugin"; then
+    # level 10 adds the longest tests.
+    if "${run[@]}" --strictness-level "${PLUGINVAL_LEVEL:-5}" --verbose "$plugin"; then
         echo "$plugin: passes"
     else
         echo "::error::pluginval reports failures for $plugin"
