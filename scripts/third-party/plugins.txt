@@ -18,16 +18,16 @@
 # Dexed 1.1.1: a VST 3 and LV2 (as its Linux zip holds them) and a standalone program.
 linux | dexed-1.1.1 | 54127bb66a88e5dff23001d2c4141b47da233f71290b02be070e3f7326cb7ba6 | https://github.com/asb2m10/dexed/releases/download/v1.1.1/Dexed-1.1.1-lnx.zip
 # Surge XT 1.3.4: CLAP, VST 3 and LV2. The release lists md5 0180f06ec7a8445b1c749471e29c702b.
-linux | surge-xt-1.3.4 | unpinned | https://github.com/surge-synthesizer/releases-xt/releases/download/1.3.4/surge-xt-linux-1.3.4-pluginsonly.tar.gz
+linux | surge-xt-1.3.4 | dd431b75f5fa197c4bffa6ca27ca46970f0a94c834119bb1db7decdeec4c28db | https://github.com/surge-synthesizer/releases-xt/releases/download/1.3.4/surge-xt-linux-1.3.4-pluginsonly.tar.gz
 # LSP Plugins 1.2.37: a large LV2, VST 3 and CLAP set of effects.
 linux | lsp-plugins-1.2.37 | bbdfbfce4591ea07e7ac9dac0b1aca8ea7ccf9d850aafbf9ac0a347a1340ee55 | https://github.com/lsp-plugins/lsp-plugins/releases/download/1.2.37/lsp-plugins-1.2.37-Linux-x86_64.7z
 # x42: a limiter (reports latency), a compressor, an EQ, a MIDI filter.
-linux | x42-limiter-0.7.3 | unpinned | https://x42-plugins.com/x42/linux/x42-limiter-lv2-linux-x86_64-v0.7.3.zip
-linux | x42-compressor-0.7.4 | unpinned | https://x42-plugins.com/x42/linux/x42-compressor-lv2-linux-x86_64-v0.7.4.zip
-linux | x42-eq-0.8.13 | unpinned | https://x42-plugins.com/x42/linux/x42-eq-lv2-linux-x86_64-v0.8.13.zip
-linux | x42-midifilter-0.7.7 | unpinned | https://x42-plugins.com/x42/linux/x42-midifilter-lv2-linux-x86_64-v0.7.7.zip
+linux | x42-limiter-0.7.3 | df79bf1e083cad050aceb5183e96f96b80d1817c1ab569333809b9f7b1afe77a | https://x42-plugins.com/x42/linux/x42-limiter-lv2-linux-x86_64-v0.7.3.zip
+linux | x42-compressor-0.7.4 | 488a1f336002c5d471e0c5a21d674b36b6420bd14c654fd9a537360e94b4f0b0 | https://x42-plugins.com/x42/linux/x42-compressor-lv2-linux-x86_64-v0.7.4.zip
+linux | x42-eq-0.8.13 | 1f505f209d68732e6cd98c917df3788e3d8c10667497b3f58e28bcd4164ed582 | https://x42-plugins.com/x42/linux/x42-eq-lv2-linux-x86_64-v0.8.13.zip
+linux | x42-midifilter-0.7.7 | 158b6917e51f29eedb09c022d20e53bb290de34a740a5530e788f91d3f555c9d | https://x42-plugins.com/x42/linux/x42-midifilter-lv2-linux-x86_64-v0.7.7.zip
 # setBfree: a tonewheel organ as an LV2 instrument.
-linux | setbfree-0.8.17 | unpinned | https://x42-plugins.com/x42/linux/setBfree-lv2-linux-x86_64-v0.8.17.zip
+linux | setbfree-0.8.17 | 6128a507774a4648c2d3dc27a7aca3018d9fd7d904ec49607d519460f1a20513 | https://x42-plugins.com/x42/linux/setBfree-lv2-linux-x86_64-v0.8.17.zip
 
 # --- Windows -----------------------------------------------------------------
 windows | dexed-1.1.1 | 567eabcfd15674aaae51ca8cbe30b003c6562aeb18ee5bef1f86249cbb3e319c | https://github.com/asb2m10/dexed/releases/download/v1.1.1/Dexed-1.1.1-win.zip

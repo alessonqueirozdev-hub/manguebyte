@@ -17,7 +17,8 @@ cache="${3:-$destination/../downloads}"
 mkdir -p "$destination" "$cache"
 
 hash_of() {
-    if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
+    # Git for Windows writes a backslash before the hash when the name has one.
+    if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1 | tr -d '\\'; else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
 # The 7-Zip program: `7z` (p7zip, and the Windows runners) or `7zz`.
