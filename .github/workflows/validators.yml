@@ -36,7 +36,8 @@ jobs:
       - name: Install what lv2lint is built with and looks plugins up with
         timeout-minutes: 10
         run: |
-          sudo apt-get update
+          # A package source of the image has answered 403 to `update` before.
+          sudo apt-get update || true
           sudo apt-get install -y meson ninja-build pkg-config lv2-dev liblilv-dev libserd-dev \
             libsord-dev libsratom-dev libcurl4-openssl-dev libelf-dev libx11-dev libgl-dev
       - uses: actions/cache@v4
@@ -132,9 +133,10 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 10
         run: |
-          sudo apt-get update
+          # A package source of the image has answered 403 to `update` before.
+          sudo apt-get update || true
           sudo apt-get install -y xvfb libasound2-dev libfreetype6 libx11-6 libxext6 libxcursor1 \
-            libxinerama1 libxrandr2 libcurl4t64 libgl1 libgl1-mesa-dri
+            libxinerama1 libxrandr2 libcurl4-openssl-dev libgl1 libgl1-mesa-dri
       # pluginval 2.0.0-beta3 (Tracktion), a prebuilt program: only its
       # binary is run. The hash is the one GitHub shows for the release.
       - name: Get pluginval
