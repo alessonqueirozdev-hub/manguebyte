@@ -694,6 +694,110 @@ jobs:
             done
           done
 
+  advisories:
+    name: Security advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Every dependency in Cargo.lock against the RustSec advisory database
+      # (deny.toml, `[advisories]`): known vulnerabilities, yanked versions
+      # and unmaintained crates the workspace depends on directly. It is a
+      # job of its own so that the database being down does not hide the
+      # licence check, and `advisories.yml` runs it every week as well: an
+      # advisory can be published against a crate nobody has touched.
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+
+  fuzz-replay:
+    name: Fuzz targets, replayed
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install ALSA headers
+        timeout-minutes: 10
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      # What `fuzz/` runs under a fuzzer, run on stable over the seeds, over
+      # damaged copies of them and over every input that ever made a target
+      # fail (`fuzz/regressions`). Not part of the workspace, so `cargo test
+      # --workspace` does not see it.
+      - run: cargo test --release --manifest-path fuzz/Cargo.toml
+      - run: cargo clippy --manifest-path fuzz/Cargo.toml --all-targets
+
+  fuzz:
+    name: Fuzzing (time-boxed)
+    runs-on: ubuntu-latest
+    # Sixteen targets at half a minute each, and the build.
+    timeout-minutes: 45
+    env:
+      # Nightly's new warnings are not this job's business, and cargo-fuzz
+      # adds its own flags to this one.
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@v4
+      # libFuzzer's instrumentation is a nightly feature, so this job is the
+      # only one that needs more than stable (and Miri's, which has it too).
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install ALSA headers
+        timeout-minutes: 10
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo install cargo-fuzz --locked
+      # What earlier runs found interesting is kept, so that each run starts
+      # where the last one stopped; the seeds are added to it every time.
+      - uses: actions/cache@v4
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - name: Seed the corpus from the test files
+        run: cargo run --manifest-path fuzz/Cargo.toml --example seed -- fuzz/corpus
+      - name: Fuzz every target
+        run: bash fuzz/run.sh 30
+      # A crash is a bug: the input that caused it is kept, to be put in
+      # `fuzz/regressions/<target>/` with the fix.
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-crashes
+          path: fuzz/artifacts
+          if-no-files-found: ignore
+
+  perf:
+    name: Benchmarks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # The framework's processors, timed (crates/manguebyte/examples/perf.rs),
+      # and compared with `benchmarks/baseline.json`. The unit is a fixed
+      # loop timed in the same run, and each benchmark counts at its fastest
+      # round, so a busy machine moves the numbers little; the job fails
+      # only when something costs half as much again as its baseline.
+      - name: Time the processors
+        run: |
+          set -o pipefail
+          cargo run --release -p manguebyte --example perf --no-default-features --features sampler -- \
+            --baseline benchmarks/baseline.json --out perf.json | tee perf.txt
+      - name: Show the result
+        if: always()
+        run: |
+          {
+            echo '### Benchmarks'
+            echo '```'
+            cat perf.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # The whole run, for comparing by hand and for writing a new baseline.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf
+          path: |
+            perf.json
+            perf.txt
+          if-no-files-found: ignore
+
   msrv:
     name: Minimum supported Rust version
     runs-on: ubuntu-latest

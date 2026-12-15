@@ -795,6 +795,15 @@ impl<P: Plugin> Component<P> {
                         }
                         let offset = offset.max(0) as u32;
                         let kind = if let Some(param) = self.param(id) {
+                            // A value that is not a finite number is not a
+                            // value: the point is dropped here, as the AU
+                            // and LV2 wrappers do, so that no plugin has to
+                            // defend itself. (A controller's own rule, in
+                            // `midi_from_param`, is to ignore a NaN and
+                            // clamp an infinity.)
+                            if !value.is_finite() {
+                                continue;
+                            }
                             EventKind::ParamValue {
                                 param: param.param_id(),
                                 value: param.normalized_to_plain(value),

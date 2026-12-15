@@ -1,0 +1,19 @@
+name: Advisories
+
+# A security advisory can be published against a crate nobody has touched, so
+# the dependencies are checked every week as well as on every change (the
+# `advisories` job of ci.yml).
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+jobs:
+  advisories:
+    name: Security advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
