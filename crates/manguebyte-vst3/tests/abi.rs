@@ -913,6 +913,39 @@ fn automation_lands_on_its_frame_when_processing_in_place() {
 }
 
 #[test]
+fn a_value_that_is_not_a_finite_number_never_reaches_the_plugin() {
+    // The wrapper drops a NaN or an infinity from the host (TECH_DEBT item
+    // 55): the plugin's own gain follows events alone, so one that got
+    // through would turn the output into NaN or silence it.
+    let (_guard, host) = level_host();
+    let mut audio = stereo(1.0, 64);
+    let changes = vec![(
+        param_id(LEVEL),
+        vec![
+            (10, f64::NAN),
+            (20, f64::INFINITY),
+            (30, f64::NEG_INFINITY),
+            (40, 0.5),
+        ],
+    )];
+    let processed = host.process(&mut audio, 64, None, changes, vec![], None);
+
+    assert_eq!(processed.status, kResultOk);
+    assert_eq!(processed.heap_calls, 0, "process used the heap");
+    for channel in &processed.output {
+        assert_eq!(&channel[..40], &[1.0; 40]);
+        assert_eq!(&channel[40..], &[2.0; 24]);
+    }
+    assert_eq!(level_params().level.value(), 2.0);
+
+    // The same in a block with no audio, which stores the values itself.
+    let before = level_params().level.value();
+    let changes = vec![(param_id(LEVEL), vec![(0, f64::NAN), (1, f64::INFINITY)])];
+    host.process(&mut stereo(1.0, 8), 0, None, changes, vec![], None);
+    assert_eq!(level_params().level.value(), before);
+}
+
+#[test]
 fn what_the_controller_is_told_does_not_disturb_running_automation() {
     let (_guard, host) = level_host();
     let level_id = param_id(LEVEL);

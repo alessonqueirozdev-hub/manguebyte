@@ -793,6 +793,13 @@ impl<P: Plugin> Component<P> {
                         if queue.getPoint(point, &mut offset, &mut value) != kResultOk {
                             continue;
                         }
+                        // A value that is not a finite number is not a
+                        // value, for a parameter or for a controller: the
+                        // point is dropped here, as the AU and LV2 wrappers
+                        // do, so that no plugin has to defend itself.
+                        if !value.is_finite() {
+                            continue;
+                        }
                         let offset = offset.max(0) as u32;
                         let kind = if let Some(param) = self.param(id) {
                             EventKind::ParamValue {
