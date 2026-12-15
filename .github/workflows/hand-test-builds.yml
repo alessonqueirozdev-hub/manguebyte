@@ -1,0 +1,138 @@
+name: Hand-test builds
+
+# Builds, and keeps as downloadable artifacts, exactly what docs/HAND_TESTS.md
+# asks a person to try: the example plugins as release bundles, the programs
+# that guide a MIDI keyboard check and list devices, the hardware tests as
+# programs that run without a Rust toolchain, and the install scripts. Nothing
+# is kept on anyone's disk but the artifact the person downloads.
+#
+# Run it from the Actions tab ("Run workflow") on the commit to be tested, or
+# push a branch named ci/hand-tests. Artifacts last 14 days.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["ci/hand-tests**"]
+  pull_request:
+    branches-ignore: ["audit/**"]
+    paths:
+      - ".github/workflows/hand-test-builds.yml"
+      - "scripts/hand-tests/**"
+      - "docs/HAND_TESTS.md"
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  windows:
+    name: Windows (REAPER, MIDI keyboard, WASAPI exclusive)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Bundle the plugins (CLAP and VST 3, release)
+        run: |
+          for crate in mangue-pluck mangue-duck mangue-divisions; do
+            cargo run -p cargo-mangue -- mangue bundle -p "$crate" --format clap,vst3 --release --out hand/plugins
+          done
+      - name: Build the guided programs and the hardware tests
+        run: |
+          cargo build --release -p manguebyte-devices --example list_devices --example midi_check
+          mkdir -p hand/bin
+          cp target/release/examples/list_devices.exe target/release/examples/midi_check.exe hand/bin/
+          # The tests, built and not run, as programs a person runs by hand.
+          test_exe() {
+            cargo test --release -p "$1" --test "$2" --no-run --message-format=json \
+              | jq -r 'select(.executable != null and .target.name == "'"$2"'") | .executable' | tail -1
+          }
+          cp "$(test_exe manguebyte-wasapi hardware)" hand/bin/wasapi-hardware.exe
+          cp "$(test_exe manguebyte-devices exclusive)" hand/bin/devices-exclusive.exe
+          cp "$(test_exe manguebyte-devices hardware)" hand/bin/devices-hardware.exe
+          ls -l hand/bin
+      - name: Gather the scripts, the instructions and a list of hashes
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: scripts/hand-tests/gather.sh windows hand
+      - name: Try the scripts against stand-ins
+        run: scripts/hand-tests/selftest-windows.sh hand
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hand-tests-windows
+          path: hand
+          retention-days: 14
+
+  linux:
+    name: Linux (a DAW, jalv, MIDI keyboard)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install ALSA headers
+        timeout-minutes: 10
+        run: sudo apt-get update || true; sudo apt-get install -y libasound2-dev
+      - name: Bundle the plugins (CLAP, VST 3 and LV2, release)
+        run: |
+          for crate in mangue-pluck mangue-duck mangue-divisions; do
+            cargo run -p cargo-mangue -- mangue bundle -p "$crate" --format clap,vst3,lv2 --release --out hand/plugins
+          done
+      - name: Build the guided programs and the hardware tests
+        run: |
+          cargo build --release -p manguebyte-devices --example list_devices --example midi_check
+          mkdir -p hand/bin
+          cp target/release/examples/list_devices target/release/examples/midi_check hand/bin/
+          exe="$(cargo test --release -p manguebyte-devices --test hardware --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "hardware") | .executable' | tail -1)"
+          cp "$exe" hand/bin/devices-hardware
+          ls -l hand/bin
+      - name: Gather the scripts, the instructions and a list of hashes
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: scripts/hand-tests/gather.sh linux hand
+      - name: Try the install script against a stand-in home folder
+        run: scripts/hand-tests/selftest-linux.sh hand
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hand-tests-linux
+          path: hand
+          retention-days: 14
+
+  android:
+    name: Android (AAudio and AMidi on a phone)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      # GitHub's Ubuntu images carry the NDK (ANDROID_NDK_LATEST_HOME). API
+      # level 29 is the first with AMidi. Unlike the build job in ci.yml,
+      # this links programs, which the phone runs from the adb shell.
+      - name: Build the programs for aarch64-linux-android
+        run: |
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android29-clang"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android29-clang"
+          cargo build --release --target aarch64-linux-android -p manguebyte-devices --example list_devices --example midi_check
+          mkdir -p hand/bin
+          cp target/aarch64-linux-android/release/examples/list_devices target/aarch64-linux-android/release/examples/midi_check hand/bin/
+          exe="$(cargo test --release --target aarch64-linux-android -p manguebyte-devices --test hardware --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "hardware") | .executable' | tail -1)"
+          cp "$exe" hand/bin/devices-hardware
+          ls -l hand/bin
+      - name: Gather the scripts, the instructions and a list of hashes
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: scripts/hand-tests/gather.sh android hand
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hand-tests-android
+          path: hand
+          retention-days: 14
