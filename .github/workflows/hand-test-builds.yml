@@ -71,7 +71,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install ALSA headers
         timeout-minutes: 10
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        run: sudo apt-get update || true; sudo apt-get install -y libasound2-dev
       - name: Bundle the plugins (CLAP, VST 3 and LV2, release)
         run: |
           for crate in mangue-pluck mangue-duck mangue-divisions; do

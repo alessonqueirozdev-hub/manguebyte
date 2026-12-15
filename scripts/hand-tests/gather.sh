@@ -23,5 +23,5 @@ esac
     echo "built:    $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "system:   $system"
 } > "$folder/BUILD.txt"
-(cd "$folder" && find . -type f ! -name SHA256SUMS ! -path './plugins/*/*' | sort | xargs sha256sum > SHA256SUMS)
+(cd "$folder" && find . -type f ! -name SHA256SUMS ! -path './plugins/*/*' -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
 cat "$folder/BUILD.txt"
