@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Downloads the third-party plugins of one system, checks each against the
+# sha256 in plugins.txt, and unpacks each into its own folder.
+#
+#   scripts/third-party/fetch.sh <linux|windows|macos> <destination> [cache]
+#
+# Downloads are kept in <cache> (default: <destination>/../downloads), so a
+# cache restored by CI saves the network. A download whose hash is
+# "unpinned" is hashed and reported, and the script fails at the end, so that
+# a new line is pinned by looking at its first run.
+set -euo pipefail
+
+system="${1:?usage: fetch.sh <linux|windows|macos> <destination> [cache]}"
+destination="${2:?usage: fetch.sh <linux|windows|macos> <destination> [cache]}"
+here="$(cd "$(dirname "$0")" && pwd)"
+cache="${3:-$destination/../downloads}"
+mkdir -p "$destination" "$cache"
+
+hash_of() {
+    if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+
+unpack() {
+    local archive="$1" into="$2"
+    mkdir -p "$into"
+    case "$archive" in
+        *.zip)
+            if command -v unzip >/dev/null; then unzip -q -o "$archive" -d "$into"; else 7z x -y -o"$into" "$archive" >/dev/null; fi ;;
+        *.tar.gz) tar -xzf "$archive" -C "$into" ;;
+        *.7z) 7z x -y -o"$into" "$archive" >/dev/null ;;
+        *) echo "unknown archive kind: $archive" >&2; return 1 ;;
+    esac
+}
+
+unpinned=0
+while IFS='|' read -r line_system name sha url; do
+    line_system="$(echo "$line_system" | xargs)"
+    case "$line_system" in ''|'#'*) continue ;; esac
+    [ "$line_system" = "$system" ] || continue
+    name="$(echo "$name" | xargs)"; sha="$(echo "$sha" | xargs)"; url="$(echo "$url" | xargs)"
+    file="$cache/$name-$(basename "$url")"
+    if [ ! -s "$file" ]; then
+        echo "downloading $url"
+        curl -fsSL --retry 4 --retry-delay 5 --connect-timeout 30 -o "$file.part" "$url"
+        mv "$file.part" "$file"
+    fi
+    actual="$(hash_of "$file")"
+    if [ "$sha" = unpinned ]; then
+        echo "::warning::UNPINNED $name: sha256 $actual ($(wc -c <"$file") bytes) $url"
+        echo "$system | $name | $actual | $url" >> "${PINS_OUT:-/dev/null}"
+        unpinned=1
+    elif [ "$actual" != "$sha" ]; then
+        echo "::error::$name: sha256 is $actual, plugins.txt says $sha ($url)" >&2
+        rm -f "$file"
+        exit 1
+    fi
+    echo "unpacking $name"
+    rm -rf "${destination:?}/$name"
+    unpack "$file" "$destination/$name"
+done < "$here/plugins.txt"
+
+[ "$unpinned" = 0 ] || { echo "some downloads are not pinned yet: copy the hashes above into plugins.txt" >&2; exit 1; }
