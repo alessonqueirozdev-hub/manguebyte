@@ -1,0 +1,124 @@
+name: Third-party plugins
+
+# Hosts free plugins made by other people, as binaries, on each system
+# (docs/HOST_TESTS.md, "Plugins from other makers"). The framework's own
+# plugins have passed their tests for months; these are the first code the
+# host meets that its authors did not write.
+
+on:
+  push:
+    branches: [main, "ci/**"]
+  pull_request:
+    branches-ignore: ["audit/**"]
+    paths:
+      - "crates/**"
+      - "plugins/**"
+      - "scripts/third-party/**"
+      - ".github/workflows/third-party.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  probe:
+    name: Hosting other makers' plugins (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            system: linux
+          - os: windows-latest
+            system: windows
+          - os: macos-latest
+            system: macos
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # What the plugins' own editors need on Linux, and a virtual X server to
+      # show them on. The plugins are prebuilt, so only their run-time
+      # libraries are wanted.
+      - name: Install a virtual X server and the libraries plugin editors load
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: |
+          # One of the image's own package sources has answered 403 to
+          # `update` before; the lists of the others are still fetched.
+          sudo apt-get update || true
+          sudo apt-get install -y xvfb libasound2-dev libfreetype6 libx11-6 libxext6 \
+            libxcursor1 libxinerama1 libxrandr2 libcurl4-openssl-dev libgl1 libgl1-mesa-dri \
+            libsndfile1 libcairo2 openbox
+      # The downloads are pinned by hash in scripts/third-party/plugins.txt;
+      # the cache only saves fetching them again.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/third-party-downloads
+          key: third-party-${{ matrix.system }}-${{ hashFiles('scripts/third-party/plugins.txt') }}
+      - name: Build the probe
+        run: cargo build --release -p manguebyte-host --example probe
+      - name: Download and unpack the plugins
+        env:
+          PINS_OUT: ${{ runner.temp }}/pins.txt
+        run: |
+          scripts/third-party/fetch.sh "${{ matrix.system }}" "$RUNNER_TEMP/third-party" "$RUNNER_TEMP/third-party-downloads"
+      - name: Show the pins of new downloads
+        if: failure()
+        run: cat "$RUNNER_TEMP/pins.txt" 2>/dev/null || true
+      # Audio Units are found through the system's registry: put the units
+      # where it looks, and make it look again.
+      - name: Install the Audio Units
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          find "$RUNNER_TEMP/third-party" -name '*.component' -prune -exec cp -R {} "$HOME/Library/Audio/Plug-Ins/Components/" \;
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -a | grep -iE "dexed|surge" || true
+      - name: Probe the plugins (Linux, with their editors, on a virtual X server)
+        if: runner.os == 'Linux'
+        env:
+          PROBE_LOGS: ${{ runner.temp }}/probe-logs
+        run: |
+          # Plugin editors made with JUCE ask the window manager's atoms,
+          # which a bare X server does not have: a window manager runs too.
+          xvfb-run -a -s "-screen 0 1600x1200x24" bash -c 'openbox & sleep 2; exec scripts/third-party/probe.sh "$RUNNER_TEMP/third-party" --editor'
+      - name: Probe the plugins
+        if: runner.os != 'Linux'
+        env:
+          PROBE_LOGS: ${{ runner.temp }}/probe-logs
+        run: scripts/third-party/probe.sh "$RUNNER_TEMP/third-party"
+      # The framework's own bundles, through the same probe: the macOS .clap
+      # bundle and the LV2 bundles, for instance, are loaded here by a host
+      # for the first time on a real system (docs/TECH_DEBT.md, item 18).
+      - name: Probe the framework's own bundles
+        env:
+          PROBE_LOGS: ${{ runner.temp }}/probe-logs-own
+        run: |
+          formats=clap,vst3
+          if [ "$RUNNER_OS" != Windows ]; then formats=clap,vst3,lv2; fi
+          for crate in mangue-pluck mangue-duck mangue-divisions; do
+            cargo run -p cargo-mangue -- mangue bundle -p "$crate" --format "$formats" --release --out target/own-bundles
+          done
+          ls target/own-bundles
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a -s "-screen 0 1600x1200x24" bash -c 'openbox & sleep 2; exec scripts/third-party/probe.sh target/own-bundles --editor'
+          else
+            scripts/third-party/probe.sh target/own-bundles
+          fi
+      - name: Keep the probe's logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: third-party-probe-${{ matrix.system }}
+          path: |
+            ${{ runner.temp }}/probe-logs
+            ${{ runner.temp }}/probe-logs-own
+          if-no-files-found: ignore
