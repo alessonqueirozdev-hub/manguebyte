@@ -27,6 +27,25 @@ limit() {
     fi
 }
 
+# Says why a failing bundle is a known gap, if every failure of its log is
+# one listed in known-gaps.txt.
+known_gap() {
+    local name text reason
+    name="$(basename "$1")"
+    while IFS='|' read -r gap_name gap_text gap_reason; do
+        gap_name="$(echo "$gap_name" | sed 's/^ *//;s/ *$//')"
+        case "$gap_name" in ''|'#'*) continue ;; esac
+        [ "$gap_name" = "$name" ] || continue
+        text="$(echo "$gap_text" | sed 's/^ *//;s/ *$//')"
+        reason="$(echo "$gap_reason" | sed 's/^ *//;s/ *$//')"
+        if grep -q "FAILURE" "$2" && ! grep "FAILURE" "$2" | grep -vqF -- "$text"; then
+            echo "$reason"
+            return 0
+        fi
+    done < "$(dirname "$0")/known-gaps.txt"
+    return 1
+}
+
 failed=0
 total=0
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -47,7 +66,10 @@ while IFS= read -r bundle; do
     plugins="$(echo "$totals" | awk '{print $1}')"
     failures="$(echo "$totals" | sed -E 's/.* ([0-9]+) failures.*/\1/')"
     warnings="$(echo "$totals" | sed -E 's/.* ([0-9]+) warnings.*/\1/')"
-    if [ "$status" -ne 0 ]; then
+    if [ "$status" -eq 1 ] && reason="$(known_gap "$bundle" "$log")"; then
+        what="known gap"
+        echo "::notice::$bundle: known gap: $reason"
+    elif [ "$status" -ne 0 ]; then
         failed=$((failed + 1))
         case "$status" in
             1) what="FAILED" ;;

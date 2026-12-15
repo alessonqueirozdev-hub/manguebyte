@@ -436,7 +436,7 @@ fn play(plugin: &mut Plugin, run: &Run, channels: usize, log: &mut Log) {
             "{label}: a latency of {latency} frames is over a second"
         ));
     }
-    if measure.held_peak <= SILENCE && plugin.takes_notes() {
+    if measure.held_peak <= SILENCE && plugin.takes_notes() && !plugin.audio_outputs().is_empty() {
         log.warn(format!(
             "{label}: the instrument stayed silent while a chord was held"
         ));
@@ -564,11 +564,11 @@ fn state(
     channels: usize,
     log: &mut Log,
 ) {
-    let moved = movable(plugin);
-    let Some(probe) = moved.first() else {
+    let moved: Vec<_> = movable(plugin).into_iter().take(64).collect();
+    if moved.is_empty() {
         log.info("state: no parameter to restore");
         return;
-    };
+    }
     let saved = match plugin.save_state() {
         Ok(saved) => saved,
         Err(error) => {
@@ -580,52 +580,59 @@ fn state(
         .iter()
         .map(|p| (p, plugin.param_value(p.id)))
         .collect();
-    let target = elsewhere(probe, before[0].1.unwrap_or(probe.default));
-    if let Err(error) = plugin.set_param(probe.id, target) {
-        log.warn(format!("state: cannot change {:?}: {error}", probe.name));
+    let tolerance = |p: &manguebyte_host::any::Param| (p.max - p.min).abs() * 1.0e-3 + 1.0e-9;
+    // Every parameter is moved somewhere else, and the ones that took the
+    // move are the ones the restore is asked to put back. A parameter that
+    // is no part of the plugin's state (derived from another, or only
+    // meaningful with a certain effect chosen) may stay where it was moved
+    // to; a restore that puts back none of them is no restore.
+    for (param, was) in &before {
+        if let Some(was) = was
+            && let Err(error) = plugin.set_param(param.id, elsewhere(param, *was))
+        {
+            log.info(format!("state: cannot change {:?}: {error}", param.name));
+        }
     }
     let _ = plugin.pump();
-    let changed = plugin.param_value(probe.id);
+    let took: Vec<usize> = before
+        .iter()
+        .enumerate()
+        .filter(|(_, (param, was))| {
+            matches!((was, plugin.param_value(param.id)),
+                (Some(was), Some(now)) if (was - now).abs() > tolerance(param))
+        })
+        .map(|(index, _)| index)
+        .collect();
     if let Err(error) = plugin.load_state(&saved) {
         log.fail(format!("state: cannot be restored: {error}"));
         return;
     }
     let _ = plugin.pump();
-    let tolerance = |p: &manguebyte_host::any::Param| (p.max - p.min).abs() * 1.0e-3 + 1.0e-9;
-    let mut differ = 0;
-    for (param, was) in &before {
-        let now = plugin.param_value(param.id);
-        if let (Some(was), Some(now)) = (was, now)
-            && (was - now).abs() > tolerance(param)
-        {
-            differ += 1;
-        }
-    }
+    let returned = took
+        .iter()
+        .filter(|&&index| {
+            let (param, was) = &before[index];
+            matches!((was, plugin.param_value(param.id)),
+                (Some(was), Some(now)) if (was - now).abs() <= tolerance(param))
+        })
+        .count();
     log.info(format!(
-        "state: {} bytes; {:?} went {:?} -> {changed:?} -> {:?} on restore; {differ} of {} values differ afterwards",
+        "state: {} bytes; of {} parameters moved, {} took the move and {returned} came back on restore",
         saved.len(),
-        probe.name,
-        before[0].1,
-        plugin.param_value(probe.id),
         before.len(),
+        took.len(),
     ));
     if saved.is_empty() {
         log.warn("state: the saved state is empty");
     }
-    if differ > 0 {
-        // A plugin may restore some parameters lazily, or keep some outside its state.
-        let was = before[0].1.unwrap_or(probe.default);
-        let now = plugin.param_value(probe.id).unwrap_or(f64::NAN);
-        if (was - now).abs() > tolerance(probe) {
-            log.fail(format!(
-                "state: {:?} was {was} when saved and is {now} after the state came back",
-                probe.name
-            ));
-        } else {
-            log.warn(format!(
-                "state: {differ} parameter values differ after the state came back"
-            ));
-        }
+    if !took.is_empty() && returned == 0 {
+        log.fail("state: loading the saved state put back none of the parameters that were moved");
+    } else if returned < took.len() {
+        log.warn(format!(
+            "state: {} of {} moved parameters did not come back (perhaps no part of the state)",
+            took.len() - returned,
+            took.len()
+        ));
     }
     // A new instance given the same bytes, and then played.
     match library.create(&entry.id) {
