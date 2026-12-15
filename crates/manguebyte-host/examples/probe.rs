@@ -263,7 +263,9 @@ fn check_params(params: &[manguebyte_host::any::Param], plugin: &Plugin, log: &m
         }
     }
     if untexted > 0 {
-        log.warn(format!("{untexted} parameters give no text for their value"));
+        log.warn(format!(
+            "{untexted} parameters give no text for their value"
+        ));
     }
 }
 
@@ -314,8 +316,20 @@ fn render(
         if notes {
             for (id, key) in [60_u8, 64, 67].into_iter().enumerate() {
                 let note = NoteRef::with_id(0, key, id as u32 + 1);
-                at(0, EventKind::NoteOn { note, velocity: 0.8 });
-                at(held, EventKind::NoteOff { note, velocity: 0.0 });
+                at(
+                    0,
+                    EventKind::NoteOn {
+                        note,
+                        velocity: 0.8,
+                    },
+                );
+                at(
+                    held,
+                    EventKind::NoteOff {
+                        note,
+                        velocity: 0.0,
+                    },
+                );
             }
         }
         for &(frame, param, value) in parameters {
@@ -327,7 +341,9 @@ fn render(
                     0.0
                 } else {
                     // Noise, a little different in each channel.
-                    noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223 + channel as u32);
+                    noise = noise
+                        .wrapping_mul(1_664_525)
+                        .wrapping_add(1_013_904_223 + channel as u32);
                     ((noise >> 8) as f32 / 8_388_608.0 - 1.0) * 0.25
                 };
             }
@@ -382,26 +398,48 @@ fn play(plugin: &mut Plugin, run: &Run, channels: usize, log: &mut Log) {
         measure.seconds_per_second * 100.0,
     ));
     if measure.nonfinite > 0 {
-        log.fail(format!("{label}: {} samples were NaN or infinite", measure.nonfinite));
+        log.fail(format!(
+            "{label}: {} samples were NaN or infinite",
+            measure.nonfinite
+        ));
     }
     if measure.peak > RUNAWAY {
-        log.fail(format!("{label}: the output reached {:.1} (+30 dBFS is the limit)", measure.peak));
+        log.fail(format!(
+            "{label}: the output reached {:.1} (+30 dBFS is the limit)",
+            measure.peak
+        ));
     } else if measure.loud {
-        log.warn(format!("{label}: the output reached {:.2} (above +6 dBFS)", measure.peak));
+        log.warn(format!(
+            "{label}: the output reached {:.2} (above +6 dBFS)",
+            measure.peak
+        ));
     }
     if plugin.failed_blocks() > 0 {
-        log.fail(format!("{label}: {} blocks came out silent because the plugin failed", plugin.failed_blocks()));
+        log.fail(format!(
+            "{label}: {} blocks came out silent because the plugin failed",
+            plugin.failed_blocks()
+        ));
     }
     if measure.seconds_per_second > 4.0 {
-        log.fail(format!("{label}: processing took {:.1} times real time", measure.seconds_per_second));
+        log.fail(format!(
+            "{label}: processing took {:.1} times real time",
+            measure.seconds_per_second
+        ));
     } else if measure.seconds_per_second > 0.5 {
-        log.warn(format!("{label}: processing took {:.0}% of real time", measure.seconds_per_second * 100.0));
+        log.warn(format!(
+            "{label}: processing took {:.0}% of real time",
+            measure.seconds_per_second * 100.0
+        ));
     }
     if f64::from(latency) > run.rate {
-        log.fail(format!("{label}: a latency of {latency} frames is over a second"));
+        log.fail(format!(
+            "{label}: a latency of {latency} frames is over a second"
+        ));
     }
     if measure.held_peak <= SILENCE && plugin.takes_notes() {
-        log.warn(format!("{label}: the instrument stayed silent while a chord was held"));
+        log.warn(format!(
+            "{label}: the instrument stayed silent while a chord was held"
+        ));
     }
     if heard * run.rate >= (TOTAL - HELD) * run.rate - 1.0 {
         // Sound to the very end of the run.
@@ -417,7 +455,10 @@ fn play(plugin: &mut Plugin, run: &Run, channels: usize, log: &mut Log) {
 
 /// The tail the plugin reports, as text.
 fn reported_tail(plugin: &Plugin) -> String {
-    if let Some(tail) = plugin.as_clap().and_then(manguebyte_host::clap::ClapPlugin::tail) {
+    if let Some(tail) = plugin
+        .as_clap()
+        .and_then(manguebyte_host::clap::ClapPlugin::tail)
+    {
         format!("{tail:?}")
     } else if let Some(plugin) = plugin.as_vst3() {
         format!("{:?}", plugin.tail())
@@ -432,9 +473,15 @@ fn reported_tail(plugin: &Plugin) -> String {
 fn plugin_tail_frames(plugin: &Plugin) -> Option<u32> {
     use manguebyte_host::clap::Tail as ClapTail;
     use manguebyte_host::vst3::Tail as Vst3Tail;
-    if let Some(ClapTail::Frames(frames)) = plugin.as_clap().and_then(manguebyte_host::clap::ClapPlugin::tail) {
+    if let Some(ClapTail::Frames(frames)) = plugin
+        .as_clap()
+        .and_then(manguebyte_host::clap::ClapPlugin::tail)
+    {
         Some(frames)
-    } else if let Some(Vst3Tail::Frames(frames)) = plugin.as_vst3().map(manguebyte_host::vst3::Vst3Plugin::tail) {
+    } else if let Some(Vst3Tail::Frames(frames)) = plugin
+        .as_vst3()
+        .map(manguebyte_host::vst3::Vst3Plugin::tail)
+    {
         Some(frames)
     } else {
         None
@@ -470,7 +517,10 @@ fn sweep(plugin: &mut Plugin, channels: usize, log: &mut Log) {
     for param in &moved {
         schedule.push((held + 100, param.id, param.default));
     }
-    let schedule: Vec<_> = schedule.into_iter().map(|(at, id, value)| (at, id, value)).collect();
+    let schedule: Vec<_> = schedule
+        .into_iter()
+        .map(|(at, id, value)| (at, id, value))
+        .collect();
     match render(plugin, run, channels, &schedule) {
         Ok(measure) => {
             log.info(format!(
@@ -479,7 +529,10 @@ fn sweep(plugin: &mut Plugin, channels: usize, log: &mut Log) {
                 measure.peak
             ));
             if measure.nonfinite > 0 {
-                log.fail(format!("sweep: {} samples were NaN or infinite", measure.nonfinite));
+                log.fail(format!(
+                    "sweep: {} samples were NaN or infinite",
+                    measure.nonfinite
+                ));
             }
             if measure.peak > RUNAWAY {
                 log.fail(format!("sweep: the output reached {:.1}", measure.peak));
@@ -504,7 +557,13 @@ fn elsewhere(param: &manguebyte_host::any::Param, from: f64) -> f64 {
     }
 }
 
-fn state(library: &Library, entry: &PluginEntry, plugin: &mut Plugin, channels: usize, log: &mut Log) {
+fn state(
+    library: &Library,
+    entry: &PluginEntry,
+    plugin: &mut Plugin,
+    channels: usize,
+    log: &mut Log,
+) {
     let moved = movable(plugin);
     let Some(probe) = moved.first() else {
         log.info("state: no parameter to restore");
@@ -517,7 +576,10 @@ fn state(library: &Library, entry: &PluginEntry, plugin: &mut Plugin, channels: 
             return;
         }
     };
-    let before: Vec<_> = moved.iter().map(|p| (p, plugin.param_value(p.id))).collect();
+    let before: Vec<_> = moved
+        .iter()
+        .map(|p| (p, plugin.param_value(p.id)))
+        .collect();
     let target = elsewhere(probe, before[0].1.unwrap_or(probe.default));
     if let Err(error) = plugin.set_param(probe.id, target) {
         log.warn(format!("state: cannot change {:?}: {error}", probe.name));
@@ -560,7 +622,9 @@ fn state(library: &Library, entry: &PluginEntry, plugin: &mut Plugin, channels: 
                 probe.name
             ));
         } else {
-            log.warn(format!("state: {differ} parameter values differ after the state came back"));
+            log.warn(format!(
+                "state: {differ} parameter values differ after the state came back"
+            ));
         }
     }
     // A new instance given the same bytes, and then played.
@@ -591,10 +655,14 @@ fn state(library: &Library, entry: &PluginEntry, plugin: &mut Plugin, channels: 
                     "state: the restored instance gave {} bad samples, peak {}",
                     measure.nonfinite, measure.peak
                 )),
-                Err(error) => log.fail(format!("state: the restored instance does not play: {error}")),
+                Err(error) => log.fail(format!(
+                    "state: the restored instance does not play: {error}"
+                )),
             }
         }
-        Err(error) => log.fail(format!("state: a second instance cannot be created: {error}")),
+        Err(error) => log.fail(format!(
+            "state: a second instance cannot be created: {error}"
+        )),
     }
     // The original still plays after all that.
     match render(plugin, &RUNS[0], channels, &[]) {
@@ -603,7 +671,9 @@ fn state(library: &Library, entry: &PluginEntry, plugin: &mut Plugin, channels: 
             "state: after the restore the plugin gave {} bad samples, peak {}",
             measure.nonfinite, measure.peak
         )),
-        Err(error) => log.fail(format!("state: after the restore the plugin does not play: {error}")),
+        Err(error) => log.fail(format!(
+            "state: after the restore the plugin does not play: {error}"
+        )),
     }
 }
 
@@ -612,7 +682,9 @@ fn state(library: &Library, entry: &PluginEntry, plugin: &mut Plugin, channels: 
 #[cfg(not(target_os = "linux"))]
 fn open_editor(plugin: &mut Plugin, _channels: usize, log: &mut Log) {
     if has_editor(plugin) {
-        log.info("editor: not opened here; the probe opens editors on X11 only (docs/HAND_TESTS.md)");
+        log.info(
+            "editor: not opened here; the probe opens editors on X11 only (docs/HAND_TESTS.md)",
+        );
     }
 }
 
@@ -636,7 +708,8 @@ mod x11 {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::{
-        ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, ImageFormat, WindowClass,
+        ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, ImageFormat,
+        WindowClass,
     };
     use x11rb::rust_connection::RustConnection;
 
@@ -765,7 +838,13 @@ mod x11 {
             let mut events = EventBuffer::with_capacity(8);
             if notes && position == 0 {
                 let note = NoteRef::with_id(0, 57, 1);
-                let _ = events.push(Event { offset: 0, kind: EventKind::NoteOn { note, velocity: 0.8 } });
+                let _ = events.push(Event {
+                    offset: 0,
+                    kind: EventKind::NoteOn {
+                        note,
+                        velocity: 0.8,
+                    },
+                });
             }
             block.clear();
             let transport = Transport::playing_at(120.0);
@@ -796,13 +875,18 @@ mod x11 {
                 0,
                 WindowClass::INPUT_OUTPUT,
                 x11rb::COPY_FROM_PARENT,
-                &CreateWindowAux::new().override_redirect(1).event_mask(EventMask::STRUCTURE_NOTIFY),
+                &CreateWindowAux::new()
+                    .override_redirect(1)
+                    .event_mask(EventMask::STRUCTURE_NOTIFY),
             )
             .expect("request")
             .check()
             .expect("a parent window");
             conn.map_window(id).expect("request");
-            conn.get_input_focus().expect("request").reply().expect("the server answers");
+            conn.get_input_focus()
+                .expect("request")
+                .reply()
+                .expect("the server answers");
             let opened = Instant::now();
             let size = match editor.open(id) {
                 Ok(size) => size,
@@ -813,13 +897,18 @@ mod x11 {
             };
             let opened_in = opened.elapsed();
             if size.width == 0 || size.height == 0 || size.width > 8192 || size.height > 8192 {
-                log.fail(format!("editor: opens at a size of {}x{}", size.width, size.height));
+                log.fail(format!(
+                    "editor: opens at a size of {}x{}",
+                    size.width, size.height
+                ));
             }
             // The application's window takes the editor's size.
             parent_size = (size.width.max(1), size.height.max(1));
             conn.configure_window(
                 id,
-                &ConfigureWindowAux::new().width(parent_size.0).height(parent_size.1),
+                &ConfigureWindowAux::new()
+                    .width(parent_size.0)
+                    .height(parent_size.1),
             )
             .expect("request");
             // The loop an application runs: wait for the plugin's descriptors
@@ -829,21 +918,30 @@ mod x11 {
             while Instant::now() < end && !closed {
                 let wait = editor
                     .next_timer()
-                    .map_or(Duration::from_millis(20), |due| due.saturating_duration_since(Instant::now()))
+                    .map_or(Duration::from_millis(20), |due| {
+                        due.saturating_duration_since(Instant::now())
+                    })
                     .min(Duration::from_millis(20));
                 let watched: Vec<i32> = editor.fds().into_iter().map(|watch| watch.fd).collect();
                 let ready: Vec<i32> = {
                     // SAFETY: a watched descriptor stays open until its plugin
                     // unregisters it, and nothing runs between taking the
                     // list and the end of the poll.
-                    let borrowed: Vec<BorrowedFd<'_>> =
-                        watched.iter().map(|&fd| unsafe { BorrowedFd::borrow_raw(fd) }).collect();
-                    let mut fds: Vec<PollFd<'_>> =
-                        borrowed.iter().map(|fd| PollFd::new(fd, PollFlags::IN)).collect();
+                    let borrowed: Vec<BorrowedFd<'_>> = watched
+                        .iter()
+                        .map(|&fd| unsafe { BorrowedFd::borrow_raw(fd) })
+                        .collect();
+                    let mut fds: Vec<PollFd<'_>> = borrowed
+                        .iter()
+                        .map(|fd| PollFd::new(fd, PollFlags::IN))
+                        .collect();
                     if fds.is_empty() {
                         std::thread::sleep(wait);
                     } else {
-                        let timeout = Timespec { tv_sec: 0, tv_nsec: i64::from(wait.subsec_nanos()) };
+                        let timeout = Timespec {
+                            tv_sec: 0,
+                            tv_nsec: i64::from(wait.subsec_nanos()),
+                        };
                         let _ = poll(&mut fds, Some(&timeout));
                     }
                     fds.iter()
@@ -861,7 +959,9 @@ mod x11 {
                             parent_size = (size.width.max(1), size.height.max(1));
                             conn.configure_window(
                                 id,
-                                &ConfigureWindowAux::new().width(parent_size.0).height(parent_size.1),
+                                &ConfigureWindowAux::new()
+                                    .width(parent_size.0)
+                                    .height(parent_size.1),
                             )
                             .expect("request");
                             editor.set_size(size);
@@ -871,7 +971,10 @@ mod x11 {
                 }
                 worked(&mut processor);
             }
-            conn.get_input_focus().expect("request").reply().expect("the server answers");
+            conn.get_input_focus()
+                .expect("request")
+                .reply()
+                .expect("the server answers");
             // What the server shows: a window of one flat colour is a window
             // nothing drew in.
             let shown = editor.size().unwrap_or(size);
@@ -890,11 +993,16 @@ mod x11 {
                 editor.close();
             }
             conn.destroy_window(id).expect("request");
-            conn.get_input_focus().expect("request").reply().expect("the server answers");
+            conn.get_input_focus()
+                .expect("request")
+                .reply()
+                .expect("the server answers");
         }
         drop(processor);
         if nonfinite > 0 {
-            log.fail(format!("editor: {nonfinite} samples were NaN or infinite while the editor was open"));
+            log.fail(format!(
+                "editor: {nonfinite} samples were NaN or infinite while the editor was open"
+            ));
         }
         log.info(format!("editor: audio peak {peak:.3} while it was open"));
         if let Err(error) = plugin.deactivate() {
@@ -907,7 +1015,8 @@ mod x11 {
     fn distinct_colours(conn: &RustConnection, window: u32, size: EditorSize) -> usize {
         let width = size.width.min(4096) as u16;
         let height = size.height.min(4096) as u16;
-        let Ok(cookie) = conn.get_image(ImageFormat::Z_PIXMAP, window, 0, 0, width, height, !0) else {
+        let Ok(cookie) = conn.get_image(ImageFormat::Z_PIXMAP, window, 0, 0, width, height, !0)
+        else {
             return 0;
         };
         let Ok(image) = cookie.reply() else {

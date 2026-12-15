@@ -90,10 +90,30 @@ jobs:
         env:
           PROBE_LOGS: ${{ runner.temp }}/probe-logs
         run: scripts/third-party/probe.sh "$RUNNER_TEMP/third-party"
+      # The framework's own bundles, through the same probe: the macOS .clap
+      # bundle and the LV2 bundles, for instance, are loaded here by a host
+      # for the first time on a real system (docs/TECH_DEBT.md, item 18).
+      - name: Probe the framework's own bundles
+        env:
+          PROBE_LOGS: ${{ runner.temp }}/probe-logs-own
+        run: |
+          formats=clap,vst3
+          if [ "$RUNNER_OS" != Windows ]; then formats=clap,vst3,lv2; fi
+          for crate in mangue-pluck mangue-duck mangue-divisions; do
+            cargo run -p cargo-mangue -- mangue bundle -p "$crate" --format "$formats" --release --out target/own-bundles
+          done
+          ls target/own-bundles
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a -s "-screen 0 1600x1200x24" scripts/third-party/probe.sh target/own-bundles --editor
+          else
+            scripts/third-party/probe.sh target/own-bundles
+          fi
       - name: Keep the probe's logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: third-party-probe-${{ matrix.system }}
-          path: ${{ runner.temp }}/probe-logs
+          path: |
+            ${{ runner.temp }}/probe-logs
+            ${{ runner.temp }}/probe-logs-own
           if-no-files-found: ignore
