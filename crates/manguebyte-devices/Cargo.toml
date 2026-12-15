@@ -58,5 +58,9 @@ manguebyte-wasapi.workspace = true
 name = "midi2_output"
 required-features = ["midi"]
 
+[[example]]
+name = "midi_check"
+required-features = ["midi"]
+
 [lints]
 workspace = true
