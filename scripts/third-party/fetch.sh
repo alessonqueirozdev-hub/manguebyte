@@ -32,12 +32,19 @@ unpack() {
     esac
 }
 
+# Removes the spaces around a value.
+trim() {
+    local value="$1"
+    value="${value#"${value%%[![:space:]]*}"}"
+    printf '%s' "${value%"${value##*[![:space:]]}"}"
+}
+
 unpinned=0
 while IFS='|' read -r line_system name sha url; do
-    line_system="$(echo "$line_system" | xargs)"
+    line_system="$(trim "$line_system")"
     case "$line_system" in ''|'#'*) continue ;; esac
     [ "$line_system" = "$system" ] || continue
-    name="$(echo "$name" | xargs)"; sha="$(echo "$sha" | xargs)"; url="$(echo "$url" | xargs)"
+    name="$(trim "$name")"; sha="$(trim "$sha")"; url="$(trim "$url")"
     file="$cache/$name-$(basename "$url")"
     if [ ! -s "$file" ]; then
         echo "downloading $url"
