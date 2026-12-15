@@ -100,6 +100,7 @@ mod harness;
 mod identity;
 pub mod output;
 mod state;
+mod timing;
 
 use std::sync::Arc;
 
@@ -116,6 +117,7 @@ pub use harness::Harness;
 pub use identity::{is_valid_id, library_path, plugin_info, set_library_path};
 use output::OutputBuffer;
 pub use state::{StateError, load_state, save_state};
+pub use timing::{Timing, TimingChanges};
 
 /// What sort of plugin this is, so a host can list it in the right place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -812,6 +814,17 @@ pub trait Plugin: Send + 'static {
     const AUX_OUTPUTS: &'static [AuxOutput] = &[];
 
     /// How many frames late the output is compared with the input.
+    ///
+    /// It may change while the plugin runs: a look-ahead whose time was
+    /// turned, a convolution whose new engine has another latency. The
+    /// wrappers ask again after every block, on the audio thread, so this
+    /// must be cheap and real-time safe, and tell the host when the answer
+    /// moved, in the way each format has: CLAP asks the host to restart
+    /// the plugin, which it may do only then, since the latency is read
+    /// when a plugin is activated; VST 3 restarts the component with
+    /// `kLatencyChanged`; an Audio Unit notifies the listeners of
+    /// `kAudioUnitProperty_Latency`; LV2 writes it to its latency port
+    /// after every block (ADR 0033).
     fn latency_samples(&self) -> usize {
         0
     }
@@ -819,6 +832,12 @@ pub trait Plugin: Send + 'static {
     /// How many frames the output keeps sounding after the input stops, or
     /// [`Tail::Infinite`] if it may never stop. `Tail::Infinite` is the default unless
     /// overridden.
+    ///
+    /// Like [`latency_samples`](Self::latency_samples) it may change while
+    /// the plugin runs, and is asked again after every block: CLAP's host
+    /// is told with `tail.changed`, VST 3's `getTailSamples` and an Audio
+    /// Unit's `kAudioUnitProperty_TailTime` give the new one (the Audio
+    /// Unit's listeners are notified). LV2 has no way to say it.
     fn tail_samples(&self) -> Tail {
         Tail::Infinite
     }

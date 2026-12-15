@@ -12,8 +12,8 @@ use manguebyte_params::{LoadReport, ParamSet};
 use crate::editor::EditorSpec;
 use crate::output::{OutputBuffer, OutputKind};
 use crate::{
-    AudioLayout, AuxOutputs, ParamWatcher, Plugin, StateError, apply_param_events, load_state,
-    save_state,
+    AudioLayout, AuxOutputs, ParamWatcher, Plugin, StateError, Tail, Timing, apply_param_events,
+    load_state, save_state,
 };
 
 /// Most events the harness will deliver in a single block.
@@ -84,6 +84,11 @@ pub struct Harness<P: Plugin> {
     /// Each auxiliary bus as the last render wrote it, whole; `None` for
     /// one that was switched off.
     aux_rendered: Vec<Option<AudioBuffer<f32>>>,
+    /// What a host would have been told of the latency and the tail.
+    timing: Timing,
+    /// Each change after a block, on the timeline.
+    latency_reports: Vec<(u64, usize)>,
+    tail_reports: Vec<(u64, Tail)>,
 }
 
 impl<P: Plugin> Harness<P> {
@@ -120,6 +125,7 @@ impl<P: Plugin> Harness<P> {
             num_channels: P::LAYOUT.outputs,
         });
 
+        let timing = Timing::of(&plugin);
         Self {
             plugin,
             layout: P::LAYOUT,
@@ -146,6 +152,9 @@ impl<P: Plugin> Harness<P> {
             sent: Vec::new(),
             aux: AuxOutputs::for_plugin::<P>(max_block_size),
             aux_rendered: vec![None; P::AUX_OUTPUTS.len()],
+            timing,
+            latency_reports: Vec::new(),
+            tail_reports: Vec::new(),
         }
     }
 
@@ -339,6 +348,34 @@ impl<P: Plugin> Harness<P> {
     /// send checks that a plugin's output does not either.
     pub fn take_output(&mut self) -> Vec<(u64, OutputKind)> {
         std::mem::take(&mut self.sent)
+    }
+
+    /// The latency a host would know the plugin by now: what
+    /// [`Plugin::latency_samples`] said after the last block, or when the
+    /// plugin was made.
+    pub fn latency(&self) -> usize {
+        self.timing.latency()
+    }
+
+    /// The tail a host would know the plugin by now, as
+    /// [`latency`](Self::latency) is.
+    pub fn tail(&self) -> Tail {
+        self.timing.tail()
+    }
+
+    /// Every change of the plugin's latency since this was last called, as
+    /// the wrappers see them: asked after each block, each time the answer
+    /// moved, with the frame the block ended on (the timeline
+    /// [`position`](Self::position) counts) and the new latency.
+    pub fn take_latency_reports(&mut self) -> Vec<(u64, usize)> {
+        std::mem::take(&mut self.latency_reports)
+    }
+
+    /// Every change of the plugin's tail, as
+    /// [`take_latency_reports`](Self::take_latency_reports) gives the
+    /// latency's.
+    pub fn take_tail_reports(&mut self) -> Vec<(u64, Tail)> {
+        std::mem::take(&mut self.tail_reports)
     }
 
     /// Switches auxiliary output bus `index` of [`Plugin::AUX_OUTPUTS`] on
@@ -571,6 +608,13 @@ impl<P: Plugin> Harness<P> {
             self.transport = self.clock.transport();
             self.position += length as u64;
             done += length;
+            let changes = self.timing.poll(&self.plugin);
+            if let Some(latency) = changes.latency {
+                self.latency_reports.push((self.position, latency));
+            }
+            if let Some(tail) = changes.tail {
+                self.tail_reports.push((self.position, tail));
+            }
         }
     }
 
@@ -591,14 +635,26 @@ impl<P: Plugin> Harness<P> {
                 .push(event)
                 .expect("more events in one block than the harness can deliver");
         };
-        for (at, item) in scheduled.drain(..due) {
-            let offset = at.saturating_sub(*position) as u32;
-            match item {
-                Scheduled::Event(kind) => push(Event { offset, kind }),
-                Scheduled::Midi(message) => input.midi1(offset, message, &mut push),
-                Scheduled::Packet(packet) => input.packet(offset, &packet, &mut push),
+        // On one frame the parameters' values come first, then the rest,
+        // each in the order scheduled: the order a VST 3 host's separate
+        // lists of parameter points and events leave a plugin (ADR 0032).
+        let is_value = |item: &Scheduled| {
+            matches!(item, Scheduled::Event(EventKind::ParamValue { .. }))
+        };
+        for pass in [true, false] {
+            for (at, item) in &scheduled[..due] {
+                if is_value(item) != pass {
+                    continue;
+                }
+                let offset = at.saturating_sub(*position) as u32;
+                match item {
+                    Scheduled::Event(kind) => push(Event { offset, kind: *kind }),
+                    Scheduled::Midi(message) => input.midi1(offset, *message, &mut push),
+                    Scheduled::Packet(packet) => input.packet(offset, packet, &mut push),
+                }
             }
         }
+        scheduled.drain(..due);
     }
 }
 
@@ -1427,5 +1483,110 @@ mod tests {
     #[should_panic(expected = "does not offer")]
     fn a_layout_the_wrappers_would_not_offer_is_refused() {
         let _ = Harness::<Shaped>::new(48_000.0, 16).with_layout(AudioLayout::STEREO_INSTRUMENT);
+    }
+
+    // --- A plugin whose latency and tail follow a knob. ---
+
+    struct ShiftParams {
+        look: FloatParam,
+    }
+    param_set!(ShiftParams { look });
+
+    /// The latency is the knob's value in frames, and the tail twice that.
+    struct Shift {
+        params: Arc<ShiftParams>,
+        /// What the plugin saw happen on a frame, in the order it saw it.
+        seen: Vec<(u32, &'static str)>,
+    }
+
+    impl Plugin for Shift {
+        const INFO: PluginInfo = PluginInfo {
+            id: "org.manguebyte.test.shift",
+            name: "Shift",
+            vendor: "Manguebyte tests",
+            version: "0.1.0",
+            description: "Delays by a knob",
+            kind: PluginKind::Effect,
+        };
+        const LAYOUT: AudioLayout = AudioLayout::STEREO_EFFECT;
+        type Params = ShiftParams;
+
+        fn new() -> Self {
+            Self {
+                params: Arc::new(ShiftParams {
+                    look: FloatParam::new("look", "Look", FloatRange::linear(0.0, 1_000.0), 0.0),
+                }),
+                seen: Vec::new(),
+            }
+        }
+        fn params(&self) -> Arc<ShiftParams> {
+            Arc::clone(&self.params)
+        }
+        fn prepare(&mut self, _: &ProcessSpec) {}
+        fn process(&mut self, _: &mut AudioBuffer<f32>, context: &ProcessContext<'_, f32>) {
+            for event in context.events {
+                let what = match event.kind {
+                    EventKind::ParamValue { .. } => "value",
+                    EventKind::NoteOn { .. } => "note on",
+                    EventKind::NoteOff { .. } => "note off",
+                    _ => "other",
+                };
+                self.seen.push((event.offset, what));
+            }
+        }
+        fn latency_samples(&self) -> usize {
+            self.params.look.value() as usize
+        }
+        fn tail_samples(&self) -> Tail {
+            Tail::Samples(2 * self.params.look.value() as usize)
+        }
+    }
+
+    #[test]
+    fn a_latency_and_a_tail_that_move_are_reported_after_the_block_that_moved_them() {
+        let mut harness = Harness::<Shift>::new(48_000.0, 64);
+        assert_eq!(harness.latency(), 0);
+        assert_eq!(harness.tail(), Tail::Samples(0));
+        harness.render(128);
+        assert!(harness.take_latency_reports().is_empty());
+        assert!(harness.take_tail_reports().is_empty());
+
+        // The knob is turned in the middle of the third block.
+        harness.automate(150, "look", 100.0);
+        harness.render(128);
+        assert_eq!(harness.take_latency_reports(), [(192, 100)]);
+        assert_eq!(harness.take_tail_reports(), [(192, Tail::Samples(200))]);
+        assert_eq!((harness.latency(), harness.tail()), (100, Tail::Samples(200)));
+
+        // The same answer again is not news, and a move back is.
+        harness.render(64);
+        assert!(harness.take_latency_reports().is_empty());
+        harness.params().look.set(0.0);
+        harness.render(64);
+        assert_eq!(harness.take_latency_reports(), [(384, 0)]);
+    }
+
+    #[test]
+    fn a_frames_parameter_values_come_before_its_notes_in_any_scheduling_order() {
+        let mut harness = Harness::<Shift>::new(48_000.0, 64);
+        // The note is scheduled first, on the same frame as the value.
+        harness.schedule(
+            10,
+            EventKind::NoteOn {
+                note: NoteRef::new(0, 60),
+                velocity: 1.0,
+            },
+        );
+        harness.automate(10, "look", 5.0);
+        harness.schedule(
+            10,
+            EventKind::NoteOff {
+                note: NoteRef::new(0, 60),
+                velocity: 0.0,
+            },
+        );
+        harness.render(32);
+        let seen = std::mem::take(&mut harness.plugin_mut().seen);
+        assert_eq!(seen, [(10, "value"), (10, "note on"), (10, "note off")]);
     }
 }
