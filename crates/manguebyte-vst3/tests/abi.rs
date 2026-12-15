@@ -912,6 +912,25 @@ fn automation_lands_on_its_frame_when_processing_in_place() {
     assert_eq!(tempo.load(Ordering::Relaxed), 97.0);
 }
 
+/// A host that only has parameter changes to deliver, and no audio to
+/// process, hands over buses with no channels (pluginval's validator calls
+/// this "Parameters Flush 2"). The block is a success, and the changes are
+/// not lost: a later block with audio hears them.
+#[test]
+fn a_block_whose_buses_have_no_channels_takes_its_parameter_changes() {
+    let (_guard, host) = level_host();
+    let changes = vec![(param_id(LEVEL), vec![(0, 0.5)])];
+    for frames in [0, 64] {
+        let processed = host.process(&mut [], frames, None, changes.clone(), vec![], None);
+        assert_eq!(processed.status, kResultOk, "{frames} frames, no channels");
+        assert_eq!(processed.heap_calls, 0, "process used the heap");
+    }
+    assert_eq!(level_params().level.value(), 2.0);
+    let processed = host.process(&mut stereo(1.0, 16), 16, None, vec![], vec![], None);
+    assert_eq!(processed.status, kResultOk);
+    assert_eq!(processed.output[0], vec![2.0; 16]);
+}
+
 #[test]
 fn what_the_controller_is_told_does_not_disturb_running_automation() {
     let (_guard, host) = level_host();

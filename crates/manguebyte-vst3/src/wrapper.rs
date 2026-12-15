@@ -1519,6 +1519,27 @@ impl<P: Plugin> vst::IAudioProcessorTrait for Component<P> {
             // SAFETY: `process` runs on the audio thread, the only thread
             // using the audio state while the component is active.
             let audio = unsafe { &mut *self.audio.get() };
+            // TEMPORARY TRACE (to be removed): what a validator hands over.
+            if std::env::var_os("MANGUE_VST3_TRACE").is_some() {
+                // SAFETY: as everywhere in this function.
+                let (ins, outs) = unsafe {
+                    (
+                        buses(data.inputs, data.numInputs).iter().map(|b| b.numChannels).collect::<Vec<_>>(),
+                        buses(data.outputs, data.numOutputs).iter().map(|b| b.numChannels).collect::<Vec<_>>(),
+                    )
+                };
+                eprintln!(
+                    "VST3 process: prepared={} samples={} capacity={} inputs={ins:?} outputs={outs:?} size={} mode={} changes={} events={} context={}",
+                    audio.prepared,
+                    data.numSamples,
+                    audio.buffer.capacity(),
+                    data.symbolicSampleSize,
+                    data.processMode,
+                    !data.inputParameterChanges.is_null(),
+                    !data.inputEvents.is_null(),
+                    !data.processContext.is_null(),
+                );
+            }
             if !audio.prepared {
                 return kResultFalse;
             }
