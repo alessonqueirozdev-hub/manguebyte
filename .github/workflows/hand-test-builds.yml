@@ -55,7 +55,11 @@ jobs:
           cp "$(test_exe manguebyte-devices hardware)" hand/bin/devices-hardware.exe
           ls -l hand/bin
       - name: Gather the scripts, the instructions and a list of hashes
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: scripts/hand-tests/gather.sh windows hand
+      - name: Try the scripts against stand-ins
+        run: scripts/hand-tests/selftest-windows.sh hand
       - uses: actions/upload-artifact@v4
         with:
           name: hand-tests-windows
@@ -87,7 +91,11 @@ jobs:
           cp "$exe" hand/bin/devices-hardware
           ls -l hand/bin
       - name: Gather the scripts, the instructions and a list of hashes
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: scripts/hand-tests/gather.sh linux hand
+      - name: Try the install script against a stand-in home folder
+        run: scripts/hand-tests/selftest-linux.sh hand
       - uses: actions/upload-artifact@v4
         with:
           name: hand-tests-linux
@@ -120,6 +128,8 @@ jobs:
           cp "$exe" hand/bin/devices-hardware
           ls -l hand/bin
       - name: Gather the scripts, the instructions and a list of hashes
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: scripts/hand-tests/gather.sh android hand
       - uses: actions/upload-artifact@v4
         with:

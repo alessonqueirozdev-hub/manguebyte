@@ -18,7 +18,8 @@ case "$system" in
     android) cp "$here/run-on-android.sh" "$folder/" ;;
 esac
 {
-    echo "commit:   ${GITHUB_SHA:-$(git -C "$root" rev-parse HEAD)}"
+    # A pull request run checks out a merge commit; COMMIT names the real one.
+    echo "commit:   ${COMMIT:-${GITHUB_SHA:-$(git -C "$root" rev-parse HEAD)}}"
     echo "run:      ${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}"
     echo "built:    $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "system:   $system"
