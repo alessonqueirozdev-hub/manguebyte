@@ -99,6 +99,8 @@ fn processor<P: Processor + 'static>(name: &'static str, mut processor: P) -> Be
     }
 }
 
+// One `push` after another reads as the list it is, with work in between.
+#[allow(clippy::vec_init_then_push)]
 fn benchmarks() -> Vec<Bench> {
     let mut all = Vec::new();
 
