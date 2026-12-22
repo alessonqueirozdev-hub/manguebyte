@@ -12,9 +12,11 @@ break the API.
 - A plugin's latency and tail may change while it runs (ADR 0033, items 22
   and 48): every wrapper asks `Plugin::latency_samples` and `tail_samples`
   again after each block, through the new `manguebyte_plugin::Timing`, and
-  tells the host in the format's own way. CLAP stores the values and asks
-  the host to restart the plugin when the latency moved (it may only change
-  at activation) and calls `tail.changed` for the tail; VST 3 answers
+  tells the host in the format's own way. CLAP asks the host to restart the
+  plugin when the latency moved (it may only change at activation, so
+  `latency.get` keeps its old answer until the next `activate`, which reads
+  the new one and calls `latency.changed`) and calls `tail.changed` for the
+  tail, which it stores for `tail.get` at once; VST 3 answers
   `getLatencySamples` and `getTailSamples` at once and calls
   `restartComponent(kLatencyChanged)`, in the same call as pending parameter
   titles, at the next call that can carry it; an Audio Unit notifies the

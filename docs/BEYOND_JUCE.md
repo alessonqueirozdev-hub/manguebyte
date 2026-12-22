@@ -768,8 +768,8 @@ assert_eq!(harness.take_latency_reports(), [(192, 100)]);
 does that, and `crates/manguebyte-plugin/tests/latency.rs` does it with a
 `Convolution` swapped from zero-latency to partition mode and back. Each
 wrapper's own test then checks that the harness's report is what the host
-hears through the format's real interface: CLAP's restart request and
-`tail.changed` (`crates/manguebyte-clap/tests/timing.rs`), VST 3's
+hears through the format's real interface: CLAP's restart request, `latency.changed` when the plugin is activated again,
+and `tail.changed` (`crates/manguebyte-clap/tests/timing.rs`), VST 3's
 `restartComponent(kLatencyChanged)` and `getLatencySamples`, an Audio
 Unit's property listeners and LV2's latency port.
 
