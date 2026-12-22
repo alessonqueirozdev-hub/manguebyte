@@ -1,6 +1,6 @@
 //! Hosts plugins made by other people and checks that they behave.
 //!
-//! `cargo run --release -p manguebyte-host --example probe -- [options] <path>...`
+//! `cargo run --release -p manguebyte-host --example plugin_probe -- [options] <path>...`
 //!
 //! Each path is a plugin file or bundle (`.clap`, `.vst3`, `.lv2`,
 //! `.component`) or a folder, which is searched for them. For every plugin
@@ -62,6 +62,11 @@ struct Log {
 impl Log {
     fn info(&self, text: impl AsRef<str>) {
         println!("    {}", text.as_ref());
+    }
+    /// Names what is about to run, so that the log of a plugin that crashes
+    /// says where (the output is flushed at the end of every line).
+    fn stage(&self, text: impl AsRef<str>) {
+        println!("    > {}", text.as_ref());
     }
     fn warn(&mut self, text: impl AsRef<str>) {
         self.warnings += 1;
@@ -215,11 +220,15 @@ fn probe(library: &Library, entry: &PluginEntry, editor: bool, log: &mut Log) {
     check_params(&params, &plugin, log);
 
     for run in &RUNS {
+        log.stage(format!("playing at {} Hz", run.rate));
         play(&mut plugin, run, channels, log);
     }
+    log.stage("sweeping parameters");
     sweep(&mut plugin, channels, log);
+    log.stage("saving and restoring state");
     state(library, entry, &mut plugin, channels, log);
     if editor {
+        log.stage("opening the editor");
         open_editor(&mut plugin, channels, log);
     }
 }
@@ -517,10 +526,6 @@ fn sweep(plugin: &mut Plugin, channels: usize, log: &mut Log) {
     for param in &moved {
         schedule.push((held + 100, param.id, param.default));
     }
-    let schedule: Vec<_> = schedule
-        .into_iter()
-        .map(|(at, id, value)| (at, id, value))
-        .collect();
     match render(plugin, run, channels, &schedule) {
         Ok(measure) => {
             log.info(format!(
@@ -534,8 +539,14 @@ fn sweep(plugin: &mut Plugin, channels: usize, log: &mut Log) {
                     measure.nonfinite
                 ));
             }
+            // With a gain at its largest a level far above full scale is what
+            // the parameter asks for; only a plugin's own limits are worth a
+            // look, and not a failure.
             if measure.peak > RUNAWAY {
-                log.fail(format!("sweep: the output reached {:.1}", measure.peak));
+                log.warn(format!(
+                    "sweep: the output reached {:.1} with a parameter at an end of its range",
+                    measure.peak
+                ));
             }
             if plugin.failed_blocks() > 0 {
                 log.fail(format!("sweep: {} blocks failed", plugin.failed_blocks()));
@@ -587,10 +598,10 @@ fn state(
     // meaningful with a certain effect chosen) may stay where it was moved
     // to; a restore that puts back none of them is no restore.
     for (param, was) in &before {
-        if let Some(was) = was
-            && let Err(error) = plugin.set_param(param.id, elsewhere(param, *was))
-        {
-            log.info(format!("state: cannot change {:?}: {error}", param.name));
+        if let Some(was) = was {
+            if let Err(error) = plugin.set_param(param.id, elsewhere(param, *was)) {
+                log.info(format!("state: cannot change {:?}: {error}", param.name));
+            }
         }
     }
     let _ = plugin.pump();
@@ -608,25 +619,51 @@ fn state(
         return;
     }
     let _ = plugin.pump();
-    let returned = took
-        .iter()
-        .filter(|&&index| {
-            let (param, was) = &before[index];
-            matches!((was, plugin.param_value(param.id)),
-                (Some(was), Some(now)) if (was - now).abs() <= tolerance(param))
-        })
-        .count();
+    let count_returned = |plugin: &Plugin| {
+        took.iter()
+            .filter(|&&index| {
+                let (param, was) = &before[index];
+                matches!((was, plugin.param_value(param.id)),
+                    (Some(was), Some(now)) if (was - now).abs() <= tolerance(param))
+            })
+            .count()
+    };
+    let mut returned = count_returned(plugin);
     log.info(format!(
         "state: {} bytes; of {} parameters moved, {} took the move and {returned} came back on restore",
         saved.len(),
         before.len(),
         took.len(),
     ));
+    if returned < took.len() {
+        // Some plugins take a loaded state up when they next process (the
+        // main thread only hands it over). A host that runs audio and reads
+        // the values again sees what a person sees: so do the same.
+        log.stage("state: running audio, then reading the values again");
+        match render(plugin, &RUNS[0], channels, &[]) {
+            Ok(_) => {
+                let _ = plugin.pump();
+                let later = count_returned(plugin);
+                log.info(format!(
+                    "state: {later} of {} are back after audio ran",
+                    took.len()
+                ));
+                if returned == 0 && later > 0 {
+                    log.warn("state: the plugin takes a loaded state up only once audio runs");
+                }
+                returned = returned.max(later);
+            }
+            Err(error) => log.fail(format!("state: does not play after a restore: {error}")),
+        }
+    }
     if saved.is_empty() {
         log.warn("state: the saved state is empty");
     }
     if !took.is_empty() && returned == 0 {
-        log.fail("state: loading the saved state put back none of the parameters that were moved");
+        log.fail(
+            "state: loading the saved state put back none of the parameters that were moved, \
+             not even after audio ran",
+        );
     } else if returned < took.len() {
         log.warn(format!(
             "state: {} of {} moved parameters did not come back (perhaps no part of the state)",
@@ -635,6 +672,7 @@ fn state(
         ));
     }
     // A new instance given the same bytes, and then played.
+    log.stage("state: a new instance takes the saved state");
     match library.create(&entry.id) {
         Ok(mut fresh) => {
             if let Err(error) = fresh.load_state(&saved) {
@@ -644,8 +682,8 @@ fn state(
             let _ = fresh.pump();
             let mut mismatched = 0;
             for (param, was) in &before {
-                if let (Some(was), Some(now)) = (was, fresh.param_value(param.id))
-                    && (was - now).abs() > tolerance(param)
+                let now = fresh.param_value(param.id);
+                if matches!((was, now), (Some(was), Some(now)) if (was - now).abs() > tolerance(param))
                 {
                     mismatched += 1;
                 }
@@ -656,6 +694,7 @@ fn state(
                     before.len()
                 ));
             }
+            log.stage("state: the new instance plays");
             match render(&mut fresh, &RUNS[0], channels, &[]) {
                 Ok(measure) if measure.nonfinite == 0 && measure.peak <= RUNAWAY => {}
                 Ok(measure) => log.fail(format!(
@@ -672,6 +711,7 @@ fn state(
         )),
     }
     // The original still plays after all that.
+    log.stage("state: the original plays again");
     match render(plugin, &RUNS[0], channels, &[]) {
         Ok(measure) if measure.nonfinite == 0 && measure.peak <= RUNAWAY => {}
         Ok(measure) => log.fail(format!(

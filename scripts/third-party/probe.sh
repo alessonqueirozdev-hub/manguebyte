@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the probe (crates/manguebyte-host/examples/probe.rs) on every plugin
+# Runs the probe (crates/manguebyte-host/examples/plugin_probe.rs) on every plugin
 # bundle under a folder, one process per bundle, so that a crash is the
 # bundle's. Prints a summary and exits with status 1 if any bundle failed.
 #
@@ -10,7 +10,7 @@ set -uo pipefail
 
 folder="${1:?usage: probe.sh <folder> [probe options]}"
 shift
-probe="${PROBE:-target/release/examples/probe}"
+probe="${PROBE:-target/release/examples/plugin_probe}"
 [ -x "$probe" ] || probe="$probe.exe"
 logs="${PROBE_LOGS:-$folder/../probe-logs}"
 mkdir -p "$logs"
@@ -71,6 +71,15 @@ while IFS= read -r bundle; do
         echo "::notice::$bundle: known gap: $reason"
     elif [ "$status" -ne 0 ]; then
         failed=$((failed + 1))
+        # A crash: run the bundle again under gdb, to say in whose code it
+        # happened (the probe's, or inside the plugin's own library). Only
+        # what the debugger prints is kept; no source is read.
+        if [ "$status" -gt 128 ] && [ "$status" -ne 142 ] && command -v gdb >/dev/null; then
+            echo "::group::backtrace of $bundle"
+            gdb -batch -ex "handle SIGUSR1 SIGUSR2 nostop noprint pass" -ex run -ex "bt 25" -ex "info sharedlibrary" \
+                --args "$probe" "$@" "$bundle" 2>&1 | tee -a "$log" | grep -vE "^(Sending sysex|\[New Thread|\[Thread)" | tail -80
+            echo "::endgroup::"
+        fi
         case "$status" in
             1) what="FAILED" ;;
             124|142) what="TIMED OUT" ;;
