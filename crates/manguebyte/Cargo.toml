@@ -77,6 +77,10 @@ required-features = ["devices"]
 name = "input_meter"
 required-features = ["devices"]
 
+[[example]]
+name = "perf"
+required-features = ["sampler"]
+
 [lints]
 workspace = true
 

@@ -311,4 +311,47 @@ mod tests {
             assert_eq!(decode_value(tag, &payload), Ok(Value::Int(number)));
         }
     }
+
+    /// A file can name any `u64` as its next id and as a node's id. Fresh
+    /// ids are counted up from there, so an id at the end of `u64` made the
+    /// next edit overflow (found by the `state_binary` fuzz target; in a
+    /// build without overflow checks it wrapped round to the root's id).
+    #[test]
+    fn ids_at_the_end_of_u64_are_renumbered_and_edits_still_work() {
+        let mut bytes = Vec::from(&MAGIC[..]);
+        put_varint(&mut bytes, u64::from(FORMAT_VERSION));
+        put_varint(&mut bytes, 0); // schema
+        put_varint(&mut bytes, u64::MAX); // next id
+        // The root, with two children: one with the highest id, one with
+        // a small one.
+        put_varint(&mut bytes, 0);
+        put_bytes(&mut bytes, b"root");
+        put_varint(&mut bytes, 0);
+        put_varint(&mut bytes, 2);
+        for id in [u64::MAX, 3] {
+            put_varint(&mut bytes, id);
+            put_bytes(&mut bytes, b"leaf");
+            put_varint(&mut bytes, 0);
+            put_varint(&mut bytes, 0);
+        }
+
+        let (mut document, report) = Document::from_bytes(&bytes).unwrap();
+        assert_eq!(report.renumbered, 1, "{report:?}");
+        let children = document.children(NodeId::ROOT).to_vec();
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[1], NodeId(3));
+        // Nothing took an id that was already there, the root's included.
+        let fresh = document
+            .edit("Add", |tx| tx.insert_child(tx.root(), 0, "new"))
+            .unwrap();
+        let mut ids = vec![NodeId::ROOT, fresh];
+        ids.extend(children);
+        let count = ids.len();
+        ids.sort_by_key(|id| id.get());
+        ids.dedup();
+        assert_eq!(ids.len(), count, "{ids:?}");
+        assert!(ids.iter().all(|id| id.get() < crate::tree::ID_LIMIT * 2));
+        // And what it writes loads back.
+        assert!(Document::from_bytes(&document.to_bytes()).is_ok());
+    }
 }

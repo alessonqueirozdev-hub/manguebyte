@@ -40,11 +40,12 @@ says where. Nothing here contains JUCE code: see
 | [Instruments ready to play](#16-instruments-ready-to-play-measured-in-tests) | Classes to build an instrument from; none ready to play | Synthesised and modelled instruments and drum kits, their tuning and spectra measured in tests | [`instruments`](../crates/manguebyte-dsp/src/instruments) |
 | [Changing the audio device](#17-changing-the-audio-device-in-the-middle-of-a-song) | The device stops, and the callback is prepared again for the next one | Prepared once; the output changes under the engine with a crossfade or a short faded gap, the engine's output the same bit for bit | [`hotswap.rs`](../crates/manguebyte-devices/tests/hotswap.rs) |
 | [Overload](#18-instruments-that-play-less-rather-than-glitch-under-overload) | The load is measured and reported | A budget learnt from each block's time, which the framework's instruments spend by thinning voices; offline renders whole | [`governed.rs`](../crates/manguebyte-dsp/tests/governed.rs) |
-| [What a plugin tells its host](#19-what-a-plugin-tells-its-host-is-tested-without-one) | A latency is set with `setLatencySamples` and the host told by the plugin; checked in a host | Asked again after every block and told by each wrapper in its format's way; one frame's events in a fixed order; all tested without a host | [`harness.rs`](../crates/manguebyte-plugin/src/harness.rs), [`timing.rs`](../crates/manguebyte-clap/tests/timing.rs), [`latency.rs`](../crates/manguebyte-plugin/tests/latency.rs) |
-| [Factory presets](#20-factory-presets-are-data-and-every-format-lists-them) | `getNumPrograms`, `getProgramName` and `setCurrentProgram` written by each plugin, then translated by each wrapper | A constant list of parameter values, listed in CLAP, VST 3, Audio Units and LV2 and loaded in the standalone runner and the harness; state saved afterwards is the ordinary state | [`presets.rs`](../crates/manguebyte-clap/tests/presets.rs), [`abi.rs`](../crates/manguebyte-vst3/tests/abi.rs), [`turtle.rs`](../crates/manguebyte-lv2/tests/turtle.rs) |
-| [Note-end events](#21-a-plugin-says-when-a-notes-voice-has-ended) | Nothing: `processBlock` never says when a voice ends | `Plugin::NOTE_ENDS` and `OutputBuffer::note_end`; CLAP sends `note_end`; `Synth::drain_ended` lists the ended notes without allocating | [`note_end.rs`](../crates/manguebyte-clap/tests/note_end.rs), [`note_end.rs`](../plugins/pluck/tests/note_end.rs) |
-| [The host's threads](#22-a-render-pool-can-use-the-hosts-threads) | `ThreadPool` of the plugin's own | `HostThreads` link; the CLAP wrapper offers `clap.thread-pool` and runs the pool's helper on the host's threads | [`thread_pool.rs`](../crates/manguebyte-clap/tests/thread_pool.rs) |
-| [Auxiliary inputs](#23-a-bus-the-host-switched-off-is-not-given-to-the-plugin) | Every bus's channels in the one buffer `processBlock` gets, `getBusBuffer` to pick them out | `Plugin::AUX_INPUTS`; `AuxInputs::bus` is `None` for a bus that is off; CLAP and VST 3 | [`aux_inputs.rs`](../crates/manguebyte-plugin/tests/aux_inputs.rs) |
+| [Hostile files, slowdowns and dependencies](#19-hostile-files-slowdowns-and-dependencies-are-checked-in-ci) | Not compared | Every file parser fuzzed in CI; a slowdown past 1.5x fails CI; dependencies checked against the RustSec database | [`fuzz`](../fuzz), [`perf.rs`](../crates/manguebyte/examples/perf.rs), [`deny.toml`](../deny.toml) |
+| [What a plugin tells its host](#20-what-a-plugin-tells-its-host-is-tested-without-one) | A latency is set with `setLatencySamples` and the host told by the plugin; checked in a host | Asked again after every block and told by each wrapper in its format's way; one frame's events in a fixed order; all tested without a host | [`harness.rs`](../crates/manguebyte-plugin/src/harness.rs), [`timing.rs`](../crates/manguebyte-clap/tests/timing.rs), [`latency.rs`](../crates/manguebyte-plugin/tests/latency.rs) |
+| [Factory presets](#21-factory-presets-are-data-and-every-format-lists-them) | `getNumPrograms`, `getProgramName` and `setCurrentProgram` written by each plugin, then translated by each wrapper | A constant list of parameter values, listed in CLAP, VST 3, Audio Units and LV2 and loaded in the standalone runner and the harness; state saved afterwards is the ordinary state | [`presets.rs`](../crates/manguebyte-clap/tests/presets.rs), [`abi.rs`](../crates/manguebyte-vst3/tests/abi.rs), [`turtle.rs`](../crates/manguebyte-lv2/tests/turtle.rs) |
+| [Note-end events](#22-a-plugin-says-when-a-notes-voice-has-ended) | Nothing: `processBlock` never says when a voice ends | `Plugin::NOTE_ENDS` and `OutputBuffer::note_end`; CLAP sends `note_end`; `Synth::drain_ended` lists the ended notes without allocating | [`note_end.rs`](../crates/manguebyte-clap/tests/note_end.rs), [`note_end.rs`](../plugins/pluck/tests/note_end.rs) |
+| [The host's threads](#23-a-render-pool-can-use-the-hosts-threads) | `ThreadPool` of the plugin's own | `HostThreads` link; the CLAP wrapper offers `clap.thread-pool` and runs the pool's helper on the host's threads | [`thread_pool.rs`](../crates/manguebyte-clap/tests/thread_pool.rs) |
+| [Auxiliary inputs](#24-a-bus-the-host-switched-off-is-not-given-to-the-plugin) | Every bus's channels in the one buffer `processBlock` gets, `getBusBuffer` to pick them out | `Plugin::AUX_INPUTS`; `AuxInputs::bus` is `None` for a bus that is off; CLAP and VST 3 | [`aux_inputs.rs`](../crates/manguebyte-plugin/tests/aux_inputs.rs) |
 
 ## 1. Automation on the exact sample
 
@@ -773,7 +774,53 @@ each costs. The Audio Unit and LV2 wrappers do not mark an offline render
 yet, and `manguebyte-host` does not pass the mark on to plugins it hosts.
 [TECH_DEBT.md](TECH_DEBT.md) item 111 lists the rest.
 
-## 19. What a plugin tells its host is tested without one
+## 19. Hostile files, slowdowns and dependencies are checked in CI
+
+**The problem.** A file parser meets bytes someone else made, a processor
+that gets 30% slower is heard as a dropout on a machine that was barely
+keeping up, and a dependency can be found vulnerable years after it was
+added. None of the three shows up in a test that runs once on good input.
+
+**In Manguebyte.** This section does not compare with JUCE: it says what
+Manguebyte checks, and how.
+
+- **Fuzzing.** [`fuzz/`](../fuzz) holds sixteen coverage-guided fuzz targets
+  (libFuzzer, through `cargo fuzz`): the WAV, AIFF, FLAC, MP3, Vorbis and
+  Opus readers, the format-detecting streaming reader, peak caches, Standard
+  MIDI Files, MIDI-CI, MIDI streams and UMP, SFZ, both forms of a state
+  document, a plugin's saved parameter state, OSC packets and LV2's Turtle.
+  A CI job runs each for half a minute on every change, from a corpus seeded
+  with the formats' test files and with what the framework's own writers
+  produce, and keeps what it finds interesting for the next run. The same
+  functions run on stable Rust in the ordinary test job, over the seeds, over
+  damaged copies of them, and over every input that ever made a target fail
+  (`fuzz/regressions`), so a bug a fuzzer found stays fixed.
+- **Benchmarks.** `cargo run --release --example perf` times filters,
+  the FFT, convolution, an oversampler, a reverb, thirty-two sampler voices
+  and a graph. Each is its fastest of nine rounds, divided by a fixed loop
+  timed in the same run, and compared with
+  [`benchmarks/baseline.json`](../benchmarks/baseline.json); the CI job fails
+  when something costs 1.5 times its baseline, and keeps the whole run as an
+  artifact.
+- **Advisories.** `cargo deny check advisories` runs in CI on every change,
+  and every week, against the RustSec database: vulnerabilities and yanked
+  versions fail it, and an advisory is ignored only by name, with a reason,
+  in [`deny.toml`](../deny.toml).
+
+**Check it.** `cargo test --manifest-path fuzz/Cargo.toml` runs the targets
+over the seeds and the regressions; `bash fuzz/run.sh 30` fuzzes them (it
+needs a nightly toolchain and `cargo install cargo-fuzz`). The `perf` job's
+artifact shows the numbers of a run. The `advisories` job shows the database
+it checked against.
+
+**Limit.** Half a minute a target finds shallow bugs; it is a net under
+changes, not a campaign (run `fuzz/run.sh` with more seconds for that). The
+decoders that call the system's codecs (AAC, ALAC, WMA) and the plugin
+formats' own hosts are not fuzzed. The benchmarks are one machine type's
+numbers, scaled by a loop that does not stand for SIMD or memory speed, so
+the tolerance is wide and a slowdown under half again is not seen; they do
+not prove anything about another processor.
+## 20. What a plugin tells its host is tested without one
 
 A plugin's latency and tail are facts a host needs to be told when they
 change: a look-ahead whose time was turned, a convolution whose new engine
@@ -812,7 +859,7 @@ Unit host hears of a change only at the next call that can carry the news
 ([TECH_DEBT.md](TECH_DEBT.md) item 113 has the same limit for names), and
 a CLAP host restarts the plugin, which resets it.
 
-## 20. Factory presets are data, and every format lists them
+## 21. Factory presets are data, and every format lists them
 
 A plugin declares `Plugin::PRESETS`, sets of parameter values (ADR 0034),
 and each wrapper shows them as its format's host browser expects: CLAP's
@@ -829,7 +876,7 @@ preset and checks the sound (`plugins/pluck/tests/presets.rs`).
 tried through each wrapper's own interface, in no DAW
 ([TECH_DEBT.md](TECH_DEBT.md) item 140).
 
-## 21. A plugin says when a note's voice has ended
+## 22. A plugin says when a note's voice has ended
 
 A plugin sets `Plugin::NOTE_ENDS` and writes `OutputBuffer::note_end`; the
 CLAP wrapper sends `CLAP_EVENT_NOTE_END`, which lets a host free what it
@@ -843,7 +890,7 @@ JUCE plugin in a CLAP host (through the wrapper) cannot either.
 **Limit.** Only CLAP has the event; the end is sent on the block's last
 frame ([TECH_DEBT.md](TECH_DEBT.md) item 141).
 
-## 22. A render pool can use the host's threads
+## 23. A render pool can use the host's threads
 
 A plugin that renders on a `RenderPool` can have a CLAP host's own thread
 pool run its jobs (ADR 0036): it returns a `HostThreads` link, installs its
@@ -856,7 +903,7 @@ the host's threads.
 **Limit.** CLAP only, and tried through the wrapper's own interface, not in
 a host ([TECH_DEBT.md](TECH_DEBT.md) item 107).
 
-## 23. A bus the host switched off is not given to the plugin
+## 24. A bus the host switched off is not given to the plugin
 
 A plugin lists auxiliary inputs in `Plugin::AUX_INPUTS` and reads them in
 `process_with_inputs` (ADR 0037). `AuxInputs::bus(index)` is `None` for a
