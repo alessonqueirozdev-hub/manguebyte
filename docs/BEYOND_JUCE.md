@@ -43,6 +43,7 @@ says where. Nothing here contains JUCE code: see
 | [What a plugin tells its host](#19-what-a-plugin-tells-its-host-is-tested-without-one) | A latency is set with `setLatencySamples` and the host told by the plugin; checked in a host | Asked again after every block and told by each wrapper in its format's way; one frame's events in a fixed order; all tested without a host | [`harness.rs`](../crates/manguebyte-plugin/src/harness.rs), [`timing.rs`](../crates/manguebyte-clap/tests/timing.rs), [`latency.rs`](../crates/manguebyte-plugin/tests/latency.rs) |
 | [Factory presets](#20-factory-presets-are-data-and-every-format-lists-them) | `getNumPrograms`, `getProgramName` and `setCurrentProgram` written by each plugin, then translated by each wrapper | A constant list of parameter values, listed in CLAP, VST 3, Audio Units and LV2 and loaded in the standalone runner and the harness; state saved afterwards is the ordinary state | [`presets.rs`](../crates/manguebyte-clap/tests/presets.rs), [`abi.rs`](../crates/manguebyte-vst3/tests/abi.rs), [`turtle.rs`](../crates/manguebyte-lv2/tests/turtle.rs) |
 | [Note-end events](#21-a-plugin-says-when-a-notes-voice-has-ended) | Nothing: `processBlock` never says when a voice ends | `Plugin::NOTE_ENDS` and `OutputBuffer::note_end`; CLAP sends `note_end`; `Synth::drain_ended` lists the ended notes without allocating | [`note_end.rs`](../crates/manguebyte-clap/tests/note_end.rs), [`note_end.rs`](../plugins/pluck/tests/note_end.rs) |
+| [The host's threads](#22-a-render-pool-can-use-the-hosts-threads) | `ThreadPool` of the plugin's own | `HostThreads` link; the CLAP wrapper offers `clap.thread-pool` and runs the pool's helper on the host's threads | [`thread_pool.rs`](../crates/manguebyte-clap/tests/thread_pool.rs) |
 
 ## 1. Automation on the exact sample
 
@@ -812,6 +813,19 @@ JUCE plugin in a CLAP host (through the wrapper) cannot either.
 
 **Limit.** Only CLAP has the event; the end is sent on the block's last
 frame ([TECH_DEBT.md](TECH_DEBT.md) item 141).
+
+## 22. A render pool can use the host's threads
+
+A plugin that renders on a `RenderPool` can have a CLAP host's own thread
+pool run its jobs (ADR 0036): it returns a `HostThreads` link, installs its
+pool's helper in it, and passes `threads.request` to `run_with`. The
+wrapper offers `clap.thread-pool` and runs the helper from `exec`; with no
+such host the pool uses its own workers, and the output is the same bits
+either way. JUCE's `ThreadPool` is the plugin's own and no wrapper lends it
+the host's threads.
+
+**Limit.** CLAP only, and tried through the wrapper's own interface, not in
+a host ([TECH_DEBT.md](TECH_DEBT.md) item 107).
 
 ## Where JUCE is ahead
 

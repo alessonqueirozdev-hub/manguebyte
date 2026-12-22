@@ -101,6 +101,7 @@ mod identity;
 pub mod output;
 mod presets;
 mod state;
+mod threads;
 mod timing;
 
 use std::sync::Arc;
@@ -119,6 +120,7 @@ pub use identity::{is_valid_id, library_path, plugin_info, set_library_path};
 use output::OutputBuffer;
 pub use presets::{Preset, PresetError, apply_preset, current_preset, validate_presets};
 pub use state::{StateError, load_state, save_state};
+pub use threads::HostThreads;
 pub use timing::{Timing, TimingChanges};
 
 /// What sort of plugin this is, so a host can list it in the right place.
@@ -927,6 +929,27 @@ pub trait Plugin: Send + 'static {
     /// its piano roll. None unless overridden. Offered to CLAP hosts as
     /// `note-name`.
     const NOTE_NAMES: &'static [NoteName] = &[];
+
+    /// The link through which the host's own threads help the plugin render,
+    /// if it wants them. `None` unless overridden.
+    ///
+    /// A plugin that renders on a [`RenderPool`](manguebyte_core::pool::RenderPool)
+    /// makes a [`HostThreads`] when it is made, returns a clone of it here,
+    /// installs its pool's helper in it from `prepare`
+    /// ([`HostThreads::set_helper`]) and passes
+    /// `|tasks| threads.request(tasks)` to
+    /// [`RenderPool::run_with`](manguebyte_core::pool::RenderPool::run_with).
+    /// A host that lends threads (CLAP's `thread-pool`, the only one so far)
+    /// then runs the pool's jobs on them; any other leaves the pool its own
+    /// workers (ADR 0036).
+    ///
+    /// Whatever runs the plugin calls this once, on the thread that creates
+    /// the plugin, right after [`params`](Self::params), and keeps the link
+    /// for the life of the plugin: the host's threads reach the helper
+    /// through it while `process` holds the plugin.
+    fn host_threads(&self) -> Option<HostThreads> {
+        None
+    }
 
     /// How to open the plugin's editor, if it has one. `None` unless
     /// overridden, so a plugin without an editor writes nothing.

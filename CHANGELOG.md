@@ -52,6 +52,12 @@ break the API.
   away from, without allocating. Mangue Pluck sends them. **Breaking:**
   `OutputKind` has a new variant, `NoteEnd`, so an exhaustive `match` on it
   needs an arm.
+- The host's threads for a render pool (ADR 0036, item 107):
+  `Plugin::host_threads` returns a `HostThreads` link, and the CLAP wrapper
+  offers `clap.thread-pool` for it: the plugin's `exec` runs the helper of
+  its `RenderPool` on a thread the host lends, and
+  `pool.run_with(count, |n| threads.request(n))` asks the host for them,
+  falling back to the pool's own workers when the host has none.
 
 ### Interface
 

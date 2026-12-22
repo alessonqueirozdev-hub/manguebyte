@@ -123,9 +123,9 @@ other threads first: `request` gets the number of helpers worth running and
 returns `true` if it ran that many `Helper::help` calls to completion, which
 is what CLAP's `clap_host_thread_pool::request_exec` does with a plugin's
 `clap_plugin_thread_pool::exec`. The pool's own workers are then not woken.
-The CLAP wrapper does not offer this yet; it needs a way for a plugin to
-hand the wrapper its helper and to be called from `exec`, which is a change
-to the plugin API of its own ([TECH_DEBT](../TECH_DEBT.md) item 107).
+The CLAP wrapper offers it through `Plugin::host_threads` and
+`HostThreads`, which hand the wrapper the plugin's helper and the plugin the
+host's `request_exec` ([ADR 0036](0036-the-hosts-threads-for-a-render-pool.md)).
 
 ## Measured
 
