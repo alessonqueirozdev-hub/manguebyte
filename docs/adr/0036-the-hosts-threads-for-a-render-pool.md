@@ -30,7 +30,11 @@ wrapper lends the host's threads to a processor.
   `prepare` (`set_helper(move || helper.help())`, with the `Helper` of its
   pool) and cleared with `clear_helper`;
 - the request: what asks the host for threads, set once by the wrapper
-  (`attach`).
+  (`attach`). It is called with the link itself as its second argument,
+  so a host that runs the tasks through `exec` needs no copy of the link:
+  a clone captured inside the request would be stored in the link it
+  belongs to, and neither would ever be freed (Miri found it in the first
+  version's example).
 
 **2. The plugin offers it, the wrapper asks once.** `Plugin::host_threads`
 returns `Option<HostThreads>`, `None` by default. A wrapper calls it once,

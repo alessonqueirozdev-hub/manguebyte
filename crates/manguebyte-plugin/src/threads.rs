@@ -33,11 +33,11 @@
 //! // would use its own workers.
 //! assert!(!threads.request(3));
 //!
-//! // A host that runs each task at once, on this thread.
-//! let host = threads.clone();
-//! threads.attach(move |tasks| {
+//! // A host that runs each task at once, on this thread. It is handed the
+//! // link when it is asked, so it need not keep a copy of it.
+//! threads.attach(|tasks, link| {
 //!     for _ in 0..tasks {
-//!         host.exec();
+//!         link.exec();
 //!     }
 //!     true
 //! });
@@ -49,7 +49,7 @@ use std::fmt;
 use std::sync::{Arc, OnceLock, RwLock};
 
 type Help = Arc<dyn Fn() + Send + Sync>;
-type Request = Box<dyn Fn(usize) -> bool + Send + Sync>;
+type Request = Box<dyn Fn(usize, &HostThreads) -> bool + Send + Sync>;
 
 struct Shared {
     /// What asks the host for threads, set once by the wrapper.
@@ -104,12 +104,19 @@ impl HostThreads {
         *slot = None;
     }
 
-    /// Connects the host: `request` is called with a number of tasks, on
-    /// the audio thread, and returns whether the host ran them all, each
-    /// through [`exec`](Self::exec), before it returned. Only the first call
-    /// counts, and a wrapper makes it; a plugin has no use for it. Returns
-    /// whether this one was kept.
-    pub fn attach(&self, request: impl Fn(usize) -> bool + Send + Sync + 'static) -> bool {
+    /// Connects the host: `request` is called with a number of tasks and
+    /// this link, on the audio thread, and returns whether the host ran
+    /// them all, each through [`exec`](Self::exec), before it returned. Only
+    /// the first call counts, and a wrapper makes it; a plugin has no use
+    /// for it. Returns whether this one was kept.
+    ///
+    /// The link is passed in rather than captured: a clone of it kept
+    /// inside `request` would be stored in the link itself, and neither
+    /// would ever be freed.
+    pub fn attach(
+        &self,
+        request: impl Fn(usize, &HostThreads) -> bool + Send + Sync + 'static,
+    ) -> bool {
         self.shared.request.set(Box::new(request)).is_ok()
     }
 
@@ -129,7 +136,7 @@ impl HostThreads {
         self.shared
             .request
             .get()
-            .is_some_and(|request| request(tasks))
+            .is_some_and(|request| request(tasks, self))
     }
 
     /// Runs the helper once, on the calling thread. What a wrapper calls
@@ -179,8 +186,8 @@ mod tests {
     #[test]
     fn only_the_first_host_is_kept() {
         let threads = HostThreads::new();
-        assert!(threads.attach(|_| true));
-        assert!(!threads.attach(|_| false));
+        assert!(threads.attach(|_, _| true));
+        assert!(!threads.attach(|_, _| false));
         assert!(threads.request(1));
     }
 
