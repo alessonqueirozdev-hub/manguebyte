@@ -76,8 +76,8 @@ while IFS= read -r bundle; do
         # what the debugger prints is kept; no source is read.
         if [ "$status" -gt 128 ] && [ "$status" -ne 142 ] && command -v gdb >/dev/null; then
             echo "::group::backtrace of $bundle"
-            gdb -batch -ex "handle SIGUSR1 SIGUSR2 nostop noprint pass" -ex run -ex "bt 25" -ex "info sharedlibrary" \
-                --args "$probe" "$@" "$bundle" 2>&1 | tee -a "$log" | grep -vE "^(Sending sysex|\[New Thread|\[Thread)" | tail -80
+            gdb -batch -ex "handle SIGUSR1 SIGUSR2 nostop noprint pass" -ex run -ex "bt 25" -ex "info symbol \$pc" -ex "info sharedlibrary" \
+                --args "$probe" "$@" "$bundle" 2>&1 | tee -a "$log" | grep -E "^(Program received|#[0-9]+ )|^\\s+> | in section |No symbol" | tail -60
             echo "::endgroup::"
         fi
         case "$status" in
