@@ -56,6 +56,12 @@ impl NodeData {
     }
 }
 
+/// The ids a document hands out stay below this: a loaded document may name
+/// any `u64` (as its next id, or as a node's), but fresh ids are counted up
+/// from the highest one it keeps, so one at the end of `u64` would overflow.
+/// No sequence of edits comes near it.
+pub(crate) const ID_LIMIT: u64 = 1 << 62;
+
 /// Nodes taken out of a tree, the root first, ready to go back in.
 pub(crate) type Stash = Vec<(NodeId, NodeData)>;
 
@@ -78,6 +84,8 @@ impl Tree {
     }
 
     pub(crate) fn alloc_id(&mut self) -> NodeId {
+        // `Document::build` keeps `next_id` at or below `ID_LIMIT`, and a
+        // document would need 2^62 more nodes than that to reach `u64::MAX`.
         let id = NodeId(self.next_id);
         self.next_id += 1;
         id

@@ -10,7 +10,7 @@ use manguebyte_params::ParamSet;
 
 use crate::history::{History, HistoryLimits, Op, Transaction};
 use crate::journal::{ChangeKind, Changes, Cursor, Journal, Origin, VersionWatch};
-use crate::tree::{MAX_DEPTH, NodeData, Stash, Tree};
+use crate::tree::{ID_LIMIT, MAX_DEPTH, NodeData, Stash, Tree};
 use crate::value::is_valid_name;
 use crate::{NodeId, NodeTree, Value};
 
@@ -236,17 +236,22 @@ impl Document {
     ) -> Result<(Self, usize), EditError> {
         check_tree(&root, 0)?;
         // Every id the tree mentions, so that fresh ones come after all.
+        // An id from `ID_LIMIT` up is not one an edit could have made, and
+        // handing out fresh ids after it would run past the end of `u64`
+        // (and in a build without overflow checks, wrap round to the
+        // root's): such an id is not kept, it is renumbered like a repeated
+        // one, and a `next` id that high is brought down to the limit.
         let mut highest = 0;
         let mut stack = vec![&root];
         while let Some(node) = stack.pop() {
-            if let Some(id) = node.id {
+            if let Some(id) = node.id.filter(|id| id.0 < ID_LIMIT) {
                 highest = highest.max(id.0);
             }
             stack.extend(node.children.iter());
         }
         let mut tree = Tree {
             nodes: HashMap::new(),
-            next_id: next_id.max(highest.saturating_add(1)).max(1),
+            next_id: next_id.max(highest + 1).clamp(1, ID_LIMIT),
         };
         let mut used = HashSet::from([NodeId::ROOT]);
         let mut renumbered = usize::from(root.id.is_some_and(|id| id != NodeId::ROOT));
@@ -268,7 +273,7 @@ impl Document {
             let mut children = Vec::with_capacity(node.children.len());
             for child in node.children {
                 let child_id = match child.id {
-                    Some(wanted) if used.insert(wanted) => wanted,
+                    Some(wanted) if wanted.0 < ID_LIMIT && used.insert(wanted) => wanted,
                     carried => {
                         renumbered += usize::from(carried.is_some());
                         let fresh = tree.alloc_id();

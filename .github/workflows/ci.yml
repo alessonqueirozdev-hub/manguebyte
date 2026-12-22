@@ -10,6 +10,14 @@ on:
     # asks for a review of code already in main (AGENTS.md).
     branches-ignore: ["audit/**"]
 
+# A new push to a pull request's branch replaces the run it makes useless, so
+# commits that were already replaced stop holding runners (the macOS queue is
+# the scarce one). Only for pull requests: a push to main or to `ci/...` has
+# its own group, by run, so no run of those is ever cancelled or dropped.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.head_ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
