@@ -75,7 +75,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
@@ -99,7 +99,7 @@ use clap_sys::ext::render::{
     clap_plugin_render_mode,
 };
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
-use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
+use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_host_tail, clap_plugin_tail};
 use clap_sys::ext::timer_support::CLAP_EXT_TIMER_SUPPORT;
 use clap_sys::ext::voice_info::{
     CLAP_EXT_VOICE_INFO, CLAP_VOICE_INFO_SUPPORTS_OVERLAPPING_NOTES, clap_host_voice_info,
@@ -124,7 +124,7 @@ use manguebyte_params::{Param, ParamSet};
 use manguebyte_plugin::editor::{GestureCounters, GestureReader};
 use manguebyte_plugin::output::{OutputBuffer, OutputEvent};
 use manguebyte_plugin::{
-    AudioLayout, AuxOutputs, ParamWatcher, Plugin, PluginKind, Tail, VoiceInfo, load_state,
+    AudioLayout, AuxOutputs, ParamWatcher, Plugin, PluginKind, Tail, Timing, VoiceInfo, load_state,
     offered_layouts, plugin_info, save_state, set_library_path,
 };
 
@@ -456,6 +456,7 @@ unsafe extern "C" fn factory_create<P: Plugin>(
             host: unsafe { HostRef::new(host) },
             latency: AtomicU32::new(0),
             tail: AtomicU32::new(INFINITE_TAIL),
+            host_tail: OnceLock::new(),
             layouts: offered_layouts::<P>(),
             config: AtomicUsize::new(0),
             sidechain_on: AtomicBool::new(true),
@@ -494,6 +495,7 @@ unsafe extern "C" fn factory_create<P: Plugin>(
                 },
                 resend_values: false,
                 labels_seen: params.labels_version(),
+                timing: Timing::new(0, Tail::Infinite),
             }),
             ids,
             params,
@@ -521,8 +523,14 @@ pub(crate) struct Instance<P: Plugin> {
     ids: Vec<ParamId>,
     /// Latency reported by the plugin when it was last activated.
     latency: AtomicU32,
-    /// Tail reported by the plugin when it was last activated.
+    /// Tail reported by the plugin when it was last activated, or later if
+    /// it said it changed.
     tail: AtomicU32,
+    /// The host's `tail` extension, looked up once on the main thread in
+    /// `init`, since `tail.changed` is called from the audio thread, where
+    /// the host cannot be asked for an extension. `None` inside if the
+    /// host has none.
+    host_tail: OnceLock<Option<clap_host_tail>>,
     /// The layouts offered as `audio-ports-config` configurations, the
     /// plugin's own first; a configuration's id is its index.
     layouts: Vec<AudioLayout>,
@@ -606,6 +614,9 @@ struct Audio<P> {
     /// audio side last saw it, so that it asks for a call on the main
     /// thread once per change it sees, not once per block.
     labels_seen: u64,
+    /// The latency and the tail as the host was last told, to ask the
+    /// plugin again after every block.
+    timing: Timing,
 }
 
 /// Turns the editor's gesture counts into events, and remembers what the
@@ -694,6 +705,10 @@ unsafe extern "C" fn plugin_init<P: Plugin>(plugin: *const clap_plugin) -> bool 
             return false;
         };
         // The host's extensions may be looked up from here on, not before.
+        // SAFETY: the extension is asked for with its own type, on the main
+        // thread, inside `init`.
+        let host_tail = unsafe { instance.host.extension::<clap_host_tail>(CLAP_EXT_TAIL) };
+        let _ = instance.host_tail.set(host_tail);
         if P::NOTE_OUTPUT {
             // SAFETY: the extension is asked for with its own type, on the
             // main thread, inside `init`.
@@ -796,6 +811,7 @@ unsafe extern "C" fn plugin_activate<P: Plugin>(
         instance.latency.store(latency, Ordering::Relaxed);
         let tail = clap_tail(audio.plugin.tail_samples());
         instance.tail.store(tail, Ordering::Relaxed);
+        audio.timing = Timing::of(&audio.plugin);
         if instance.has_voice_info {
             let voices = audio.plugin.voice_info();
             let changed = {
@@ -1043,6 +1059,7 @@ unsafe extern "C" fn plugin_process<P: Plugin>(
             audio.resend_values = true;
             return CLAP_PROCESS_ERROR;
         }
+        instance.notice_timing(audio);
 
         // SAFETY: the output pointers in `process` are valid for this call.
         // Everything was read from the inputs before this point, so writing
@@ -2098,6 +2115,37 @@ impl<P: Plugin> Instance<P> {
             audio.labels_seen = now;
             if self.flags.labels_untold(now) {
                 self.host.request_callback();
+            }
+        }
+    }
+
+    /// Audio side, after each block: asks the plugin for its latency and
+    /// tail again and tells the host what moved (ADR 0033). A new latency
+    /// is stored for `latency.get` and the host is asked to restart the
+    /// plugin, which CLAP says is how an active plugin changes it
+    /// (`request_restart` is thread-safe); it reads the latency again when
+    /// it activates the plugin. A new tail is stored for `tail.get` and
+    /// the host's `tail.changed` is called, which CLAP allows on the audio
+    /// thread. Real-time safe: the extension was looked up in `init`.
+    fn notice_timing(&self, audio: &mut Audio<P>) {
+        let changes = audio.timing.poll(&audio.plugin);
+        if let Some(latency) = changes.latency {
+            let latency = u32::try_from(latency).unwrap_or(u32::MAX);
+            self.latency.store(latency, Ordering::Relaxed);
+            self.host.request_restart();
+        }
+        if let Some(tail) = changes.tail {
+            self.tail.store(clap_tail(tail), Ordering::Relaxed);
+            if let Some(changed) = self
+                .host_tail
+                .get()
+                .copied()
+                .flatten()
+                .and_then(|tail| tail.changed)
+            {
+                // SAFETY: the host's own function with its own pointer,
+                // which it keeps valid until the plugin is destroyed.
+                unsafe { changed(self.host.as_ptr()) };
             }
         }
     }

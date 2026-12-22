@@ -2323,3 +2323,183 @@ fn renamed_parameters_are_announced_once_and_described_by_their_new_names() {
     let status = unsafe { remove(choir.this, kAudioUnitProperty_ParameterList, Some(listener)) };
     assert_eq!(status, noErr);
 }
+
+// --- Latency and tail that move while the unit runs ----------------------------
+
+struct DriftParams {
+    latency: FloatParam,
+    tail: FloatParam,
+}
+param_set!(DriftParams { latency, tail });
+
+const DRIFT_LATENCY: ParamId = ParamId::from_name("latency");
+const DRIFT_TAIL: ParamId = ParamId::from_name("tail");
+
+/// A synth that states a latency and a tail of as many frames as two of
+/// its parameters say, as it has heard them: they follow the events of
+/// the render, so a plugin moves them in `process`, as a look-ahead or a
+/// reverb turned while it runs does.
+struct Drift {
+    params: Arc<DriftParams>,
+    latency: usize,
+    tail: usize,
+}
+
+impl Plugin for Drift {
+    const INFO: PluginInfo = PluginInfo {
+        id: "org.manguebyte.test.drift",
+        name: "Drift",
+        vendor: "Manguebyte",
+        version: "0.1.0",
+        description: "Moves its latency and tail",
+        kind: PluginKind::Instrument,
+    };
+    const LAYOUT: AudioLayout = AudioLayout::STEREO_INSTRUMENT;
+    type Params = DriftParams;
+
+    fn new() -> Self {
+        Self {
+            params: Arc::new(DriftParams {
+                latency: FloatParam::new(
+                    "latency",
+                    "Latency",
+                    FloatRange::linear(0.0, 44_100.0),
+                    0.0,
+                ),
+                tail: FloatParam::new("tail", "Tail", FloatRange::linear(0.0, 44_100.0), 0.0),
+            }),
+            latency: 0,
+            tail: 0,
+        }
+    }
+    fn params(&self) -> Arc<DriftParams> {
+        Arc::clone(&self.params)
+    }
+    fn prepare(&mut self, _: &ProcessSpec) {}
+    fn process(&mut self, buffer: &mut AudioBuffer<f32>, context: &ProcessContext<'_, f32>) {
+        buffer.clear();
+        for event in context.events.iter() {
+            if let EventKind::ParamValue { param, value } = event.kind {
+                if param == DRIFT_LATENCY {
+                    self.latency = value as usize;
+                } else if param == DRIFT_TAIL {
+                    self.tail = value as usize;
+                }
+            }
+        }
+    }
+    fn latency_samples(&self) -> usize {
+        self.latency
+    }
+    fn tail_samples(&self) -> Tail {
+        Tail::Samples(self.tail)
+    }
+}
+
+/// Reads the unit's latency and tail in seconds.
+fn timing_of(unit: &Host) -> (f64, f64) {
+    let global = kAudioUnitScope_Global;
+    (
+        unit.get::<f64>(kAudioUnitProperty_Latency, global, 0)
+            .unwrap(),
+        unit.get::<f64>(kAudioUnitProperty_TailTime, global, 0)
+            .unwrap(),
+    )
+}
+
+/// A latency or tail that moves in a render reaches the host's reading of
+/// the property from then on, and each listener hears of it once, from a
+/// call into the unit and never from the render; a render that moved
+/// nothing tells nothing.
+#[test]
+fn latency_and_tail_that_move_while_rendering_reach_the_host_once() {
+    let _serial = serial();
+    HEARD.lock().unwrap().clear();
+    let drift = Host::new::<Drift>();
+    let global = kAudioUnitScope_Global;
+    assert_eq!(drift.simple(kAudioUnitInitializeSelect), noErr);
+    let add: AddListener = drift.method(kAudioUnitAddPropertyListenerSelect);
+    for (property, user) in [
+        (kAudioUnitProperty_Latency, 1usize),
+        (kAudioUnitProperty_TailTime, 2),
+    ] {
+        // SAFETY: the method, with a listener that outlives the unit.
+        let status = unsafe { add(drift.this, property, Some(listener), user as *mut c_void) };
+        assert_eq!(status, noErr);
+    }
+    let mut output = AudioBuffer::<f32>::new(2, 256);
+    let rate = 44_100.0;
+    // Stated before the first render: initialization already told it.
+    assert_eq!(timing_of(&drift), (0.0, 0.0));
+    HEARD.lock().unwrap().clear();
+
+    // A render in which nothing moved.
+    assert_eq!(drift.render(256, &mut output, 0, false), noErr);
+    assert_eq!(timing_of(&drift), (0.0, 0.0));
+    assert!(HEARD.lock().unwrap().is_empty(), "nothing moved");
+
+    // The latency moves; the tail does not.
+    assert_eq!(drift.set_parameter(DRIFT_LATENCY, 4_410.0), noErr);
+    assert_eq!(drift.render(256, &mut output, 0, false), noErr);
+    assert!(
+        HEARD.lock().unwrap().is_empty(),
+        "the render does not call the host's listeners"
+    );
+    assert_eq!(timing_of(&drift), (4_410.0 / rate, 0.0));
+    assert_eq!(
+        *HEARD.lock().unwrap(),
+        [(kAudioUnitProperty_Latency, global, 0, 1)]
+    );
+    // Told once, however often it is read or rendered after.
+    assert_eq!(drift.render(256, &mut output, 0, false), noErr);
+    assert_eq!(timing_of(&drift), (4_410.0 / rate, 0.0));
+    assert_eq!(HEARD.lock().unwrap().len(), 1);
+
+    // The tail moves; the latency does not.
+    HEARD.lock().unwrap().clear();
+    assert_eq!(drift.set_parameter(DRIFT_TAIL, 8_820.0), noErr);
+    assert_eq!(drift.render(256, &mut output, 0, false), noErr);
+    assert_eq!(timing_of(&drift), (4_410.0 / rate, 8_820.0 / rate));
+    assert_eq!(
+        *HEARD.lock().unwrap(),
+        [(kAudioUnitProperty_TailTime, global, 0, 2)]
+    );
+
+    // Both move, over two renders before the host looks: still once each.
+    HEARD.lock().unwrap().clear();
+    assert_eq!(drift.set_parameter(DRIFT_LATENCY, 2_205.0), noErr);
+    assert_eq!(drift.render(256, &mut output, 0, false), noErr);
+    assert_eq!(drift.set_parameter(DRIFT_TAIL, 22_050.0), noErr);
+    assert_eq!(drift.render(256, &mut output, 0, false), noErr);
+    assert!(HEARD.lock().unwrap().is_empty());
+    // Any call into the unit carries the news, here a property's size.
+    assert_eq!(
+        drift.info(kAudioUnitProperty_Latency, global, 0),
+        Ok((8, false))
+    );
+    let mut heard = HEARD.lock().unwrap().clone();
+    heard.sort_unstable();
+    assert_eq!(
+        heard,
+        [
+            (kAudioUnitProperty_Latency, global, 0, 1),
+            (kAudioUnitProperty_TailTime, global, 0, 2)
+        ]
+    );
+    assert_eq!(timing_of(&drift), (2_205.0 / rate, 0.5));
+    assert_eq!(HEARD.lock().unwrap().len(), 2);
+
+    // A parameter set to the value the plugin already states is not news.
+    HEARD.lock().unwrap().clear();
+    assert_eq!(drift.set_parameter(DRIFT_LATENCY, 2_205.0), noErr);
+    assert_eq!(drift.render(256, &mut output, 0, false), noErr);
+    assert_eq!(timing_of(&drift), (2_205.0 / rate, 0.5));
+    assert!(HEARD.lock().unwrap().is_empty());
+
+    let remove: RemoveListener = drift.method(kAudioUnitRemovePropertyListenerSelect);
+    for property in [kAudioUnitProperty_Latency, kAudioUnitProperty_TailTime] {
+        // SAFETY: the method.
+        let status = unsafe { remove(drift.this, property, Some(listener)) };
+        assert_eq!(status, noErr);
+    }
+}

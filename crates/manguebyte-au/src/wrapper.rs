@@ -49,8 +49,8 @@ use manguebyte_midi::MidiMessage;
 use manguebyte_params::{Param, ParamSet};
 use manguebyte_plugin::output::{OutputBuffer, OutputProtocol, OutputTranslator};
 use manguebyte_plugin::{
-    AudioLayout, AuxOutputs, ParamWatcher, Plugin, PluginKind, Tail, load_state, offered_layouts,
-    plugin_info, save_state,
+    AudioLayout, AuxOutputs, ParamWatcher, Plugin, PluginKind, Tail, Timing, TimingChanges,
+    load_state, offered_layouts, plugin_info, save_state,
 };
 
 use crate::cf::{self, Owned};
@@ -142,6 +142,7 @@ struct Config {
 /// What a render reads of the [`Config`], copied so that the configuration
 /// is not held while the host's callbacks run.
 struct Rendering {
+    sample_rate: f64,
     sources: [Source; 2],
     host: Option<HostCallbackInfo>,
     bypass: bool,
@@ -181,6 +182,9 @@ struct Audio<P> {
     /// The events of the render in progress.
     events: EventBuffer,
     watcher: ParamWatcher,
+    /// The latency and tail the host was last given, asked of the plugin
+    /// again after every render.
+    timing: Timing,
     /// What the plugin sends during a render.
     output: OutputBuffer,
     /// Turns it into MIDI 1.0 for the host.
@@ -287,6 +291,11 @@ pub(crate) struct Instance<P: Plugin> {
     initialized: AtomicBool,
     latency: AtomicU32,
     tail: AtomicF64,
+    /// Set on the audio thread when a render moved the latency or the
+    /// tail, and cleared by whichever call tells the listeners, off the
+    /// audio thread (see [`Instance::tell_new_timing`]).
+    latency_untold: AtomicBool,
+    tail_untold: AtomicBool,
     last_error: AtomicI32,
     /// Events dropped on the audio thread, for the tests.
     dropped: AtomicU64,
@@ -341,6 +350,8 @@ pub(crate) fn factory<P: Plugin>() -> *mut c_void {
             initialized: AtomicBool::new(false),
             latency: AtomicU32::new(0),
             tail: AtomicF64::new(INFINITE_TAIL_SECONDS),
+            latency_untold: AtomicBool::new(false),
+            tail_untold: AtomicBool::new(false),
             last_error: AtomicI32::new(noErr),
             dropped: AtomicU64::new(0),
             labels_told: AtomicU64::new(params.labels_version()),
@@ -356,6 +367,7 @@ pub(crate) fn factory<P: Plugin>() -> *mut c_void {
             }),
             audio: Exclusive::new(Audio {
                 watcher: ParamWatcher::new(&*params),
+                timing: Timing::of(&plugin),
                 plugin,
                 prepared: None,
                 pending: EventBuffer::with_capacity(EVENTS_PER_BLOCK),
@@ -548,6 +560,41 @@ impl<P: Plugin> Instance<P> {
         }
     }
 
+    /// Takes what a render found of the plugin's latency and tail as what
+    /// the host is now told. Real-time safe: it only stores, and raises a
+    /// flag for [`tell_new_timing`](Self::tell_new_timing), since the
+    /// listeners lock and allocate and may not run here.
+    fn note_timing(&self, changes: TimingChanges, sample_rate: f64) {
+        if let Some(frames) = changes.latency {
+            let frames = u32::try_from(frames).unwrap_or(u32::MAX);
+            if self.latency.swap(frames, Ordering::Relaxed) != frames {
+                self.latency_untold.store(true, Ordering::Release);
+            }
+        }
+        if let Some(tail) = changes.tail {
+            let seconds = au_tail_seconds(tail, sample_rate);
+            if self.tail.swap(seconds, Ordering::Relaxed) != seconds {
+                self.tail_untold.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    /// If a render moved the latency or the tail since the listeners were
+    /// last told, tells the listeners of `kAudioUnitProperty_Latency` and
+    /// of `kAudioUnitProperty_TailTime`, each once however many renders
+    /// moved it (ADR 0033). As with [`tell_new_labels`](Self::tell_new_labels),
+    /// the render cannot do it, so it runs where the host calls in anyway:
+    /// property calls, listener registration, `Initialize`. Off the audio
+    /// thread only.
+    fn tell_new_timing(&self) {
+        if self.latency_untold.swap(false, Ordering::Acquire) {
+            self.changed(kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0);
+        }
+        if self.tail_untold.swap(false, Ordering::Acquire) {
+            self.changed(kAudioUnitProperty_TailTime, kAudioUnitScope_Global, 0);
+        }
+    }
+
     /// The channels of an element of a scope as the host has set them, or
     /// the error for one that does not exist.
     fn channels(
@@ -614,7 +661,7 @@ impl<P: Plugin> Instance<P> {
             (config.sample_rate, config.max_frames, config.layout)
         };
         let frames = max_frames as usize;
-        let (latency, tail) = {
+        {
             let mut audio = self.audio.take();
             audio.plugin.set_layout(layout);
             audio.plugin.prepare(&ProcessSpec {
@@ -644,18 +691,19 @@ impl<P: Plugin> Instance<P> {
             });
             audio.pending.clear();
             audio.translator.reset();
-            (audio.plugin.latency_samples(), audio.plugin.tail_samples())
-        };
-        let latency = u32::try_from(latency).unwrap_or(u32::MAX);
-        if self.latency.swap(latency, Ordering::Relaxed) != latency {
-            self.changed(kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0);
+            // What the host is told now; renders tell it what moves after.
+            audio.timing = Timing::of(&audio.plugin);
+            let (latency, tail) = (audio.timing.latency(), audio.timing.tail());
+            let latency = u32::try_from(latency).unwrap_or(u32::MAX);
+            if self.latency.swap(latency, Ordering::Relaxed) != latency {
+                self.latency_untold.store(true, Ordering::Release);
+            }
+            let tail = au_tail_seconds(tail, sample_rate);
+            if self.tail.swap(tail, Ordering::Relaxed) != tail {
+                self.tail_untold.store(true, Ordering::Release);
+            }
         }
-        // Hosts are told when initialization changes the tail; changes while
-        // running are TECH_DEBT 22.
-        let tail = au_tail_seconds(tail, sample_rate);
-        if self.tail.swap(tail, Ordering::Relaxed) != tail {
-            self.changed(kAudioUnitProperty_TailTime, kAudioUnitScope_Global, 0);
-        }
+        self.tell_new_timing();
     }
 
     fn uninitialize(&self) -> OSStatus {
@@ -1433,6 +1481,7 @@ impl<P: Plugin> Instance<P> {
                 return noErr;
             };
             Rendering {
+                sample_rate: config.sample_rate,
                 sources: config.sources,
                 host: config.host,
                 bypass: config.bypass,
@@ -1445,6 +1494,7 @@ impl<P: Plugin> Instance<P> {
             pending,
             events,
             watcher,
+            timing,
             output,
             translator,
             packets,
@@ -1474,6 +1524,8 @@ impl<P: Plugin> Instance<P> {
             if status != noErr {
                 return status;
             }
+            // The plugin may have moved its latency or tail while it ran.
+            self.note_timing(timing.poll(plugin), config.sample_rate);
         }
 
         // The output: into the host's memory, or, where it gave none, in
@@ -1605,8 +1657,6 @@ impl<P: Plugin> Instance<P> {
             // Bypassed, the auxiliary outputs are silent.
             prepared.aux.start_block(frames);
         }
-        let latency = u32::try_from(plugin.latency_samples()).unwrap_or(u32::MAX);
-        self.latency.store(latency, Ordering::Relaxed);
         noErr
     }
 }
@@ -1756,6 +1806,9 @@ unsafe extern "C" fn add_property_listener<P: Plugin>(
         if proc_.is_none() {
             return paramErr;
         }
+        // Before the new listener is in, so that it is not told of a change
+        // from before it asked.
+        this.tell_new_timing();
         let mut listeners = lock(&this.listeners);
         if listeners.len() >= MAX_LISTENERS {
             return kAudioUnitErr_CannotDoInCurrentContext;
@@ -2596,6 +2649,7 @@ unsafe extern "C" fn get_property_info<P: Plugin>(
         let Some(this) = (unsafe { instance::<P>(this) }) else {
             return paramErr;
         };
+        this.tell_new_timing();
         match this.describe(property, scope, element) {
             Ok((bytes, can_set)) => {
                 // SAFETY: the host passes places for the answers, or null.
@@ -2630,6 +2684,7 @@ unsafe extern "C" fn get_property<P: Plugin>(
         if size.is_null() {
             return paramErr;
         }
+        this.tell_new_timing();
         // SAFETY: the host passes `*size` writable bytes at `out`.
         unsafe { this.get(property, scope, element, out, size) }
     })
@@ -2648,6 +2703,7 @@ unsafe extern "C" fn set_property<P: Plugin>(
         let Some(this) = (unsafe { instance::<P>(this) }) else {
             return paramErr;
         };
+        this.tell_new_timing();
         // SAFETY: the host passes `size` readable bytes at `data`, or null.
         unsafe { this.set(property, scope, element, data, size) }
     })

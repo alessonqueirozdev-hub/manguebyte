@@ -18,7 +18,9 @@
 //! - values it changed without gestures make the host read every value
 //!   again (`restartComponent` with `kParamValuesChanged`), and their
 //!   titles too if parameters were renamed since the host last read them
-//!   (`kParamTitlesChanged`, ADR 0020);
+//!   (`kParamTitlesChanged`, ADR 0020), and the latency if the plugin's
+//!   changed since the host was told (`kLatencyChanged`, ADR 0033), all in
+//!   one call;
 //! - its resize requests go to the host's `IPlugFrame::resizeView`;
 //! - its timers and descriptors go to the host's `IRunLoop`, which a host
 //!   on Linux offers through its frame ([`RunLoop`]), and so does its way
@@ -102,7 +104,7 @@ use manguebyte_plugin::editor::{
     OpenEditor, ParentWindow, Resize, WindowApi, checked_scale,
 };
 use vst3::Steinberg::Linux::IRunLoop;
-use vst3::Steinberg::Vst::RestartFlags_::{kParamTitlesChanged, kParamValuesChanged};
+use vst3::Steinberg::Vst::RestartFlags_::kParamValuesChanged;
 use vst3::Steinberg::{
     self as sb, FIDString, IPlugFrame, IPlugFrameTrait, IPlugView, IPlugViewContentScaleSupport,
     IPlugViewContentScaleSupportTrait, IPlugViewTrait, TBool, ViewRect, char16, int16,
@@ -426,10 +428,11 @@ impl EditorHost for ViewHost {
         let controls = &self.editors.controls;
         controls.show_current_values();
         // An editor that loaded a whole new instrument may have renamed
-        // parameters too: the host reads their titles in the same restart.
+        // parameters, or changed the plugin's latency, too: the host reads
+        // those in the same restart.
         let mut flags = kParamValuesChanged;
-        if self.editors.handler.is_set() && controls.take_new_labels() {
-            flags |= kParamTitlesChanged;
+        if self.editors.handler.is_set() {
+            flags |= controls.take_host_news();
         }
         self.editors.handler.restart(flags);
     }
