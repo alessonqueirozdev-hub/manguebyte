@@ -427,11 +427,17 @@ refused at run time, not at compile time. "Main thread" means the thread
 that created the plugin; the types do not check that it is the program's
 main thread. At most 4,096 events per call; the rest are counted. No
 modulation is sent to VST 3 plugins. Tested with the framework's own
-plugins and deliberately misbehaving test plugins, not yet with plugins
-from other vendors; the editors of hosted CLAP and VST 3 plugins open in
-tests on Windows and, under `Xvfb`, on Linux, and no LV2 or AU editor is hosted. Scanning lists CLAP and
-VST 3 files out of process and LV2 bundles from their Turtle files, and has
-not met plugins from other vendors either.
+plugins and deliberately misbehaving test plugins and, in CI on Linux,
+Windows and macOS, with free plugins from other makers (Dexed, Surge XT,
+LSP Plugins, the x42 plugins, setBfree) loaded as pinned binaries: they
+are scanned, instantiated, played at three sample rates with odd block
+sizes, swept, saved and restored, and their editors opened under `Xvfb`
+on Linux. That is a check that nothing crashes or goes non-finite, not a
+listening test, and no Audio Unit from another maker is hosted yet. The
+editors of hosted CLAP and VST 3 plugins open in tests on Windows and,
+under `Xvfb`, on Linux, and no LV2 or AU editor is hosted. Scanning lists
+CLAP and VST 3 files out of process and LV2 bundles from their Turtle
+files.
 
 ## 12. Loudness, true peak and broadcast meters, ready to use
 

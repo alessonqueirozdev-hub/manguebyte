@@ -1,0 +1,9 @@
+# What the host cannot do yet, and a plugin that needs it. Each line is
+#
+#   <bundle file or folder name> | <text every FAILURE line of its probe contains> | <why, with the TECH_DEBT item>
+#
+# A bundle whose probe fails only with this text is reported as a known gap,
+# not as a failure; any other failure in it still fails the job. Remove a
+# line when the host learns to do the thing.
+
+b_synth.lv2 | worker#schedule | setBfree needs the LV2 Worker extension (worker:schedule), which the host does not give: TECH_DEBT item 78
