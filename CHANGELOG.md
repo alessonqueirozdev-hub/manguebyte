@@ -31,7 +31,9 @@ break the API.
   work, from any thread and without allocating, and the plugin hears of a
   load as parameter events in its next block. CLAP offers a preset-discovery
   factory and `preset-load`, VST 3 a program list (`IUnitInfo`) and a
-  program-change parameter, an Audio Unit `FactoryPresets` and an
+  program-change parameter (choosing the program loaded last again loads
+  nothing, so a host that sends every value again does not undo a person's
+  edits), an Audio Unit `FactoryPresets` and an
   applying `PresentPreset`, LV2 a `presets.ttl` in the bundle with a value
   for every control port, the standalone runner and `Harness`
   `presets`, `load_preset` and `current_preset`. A plugin whose presets
