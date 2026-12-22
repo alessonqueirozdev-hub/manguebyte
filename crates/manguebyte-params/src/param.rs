@@ -393,6 +393,23 @@ pub trait Param: Send + Sync {
         (!value.is_nan()).then_some(value)
     }
 
+    /// A name to save in state in place of the number, for a parameter
+    /// whose number is not stable from one version of the software to the
+    /// next: a [`ChoiceParam`] saves the name of its option, since the
+    /// index of an option moves when the list is reordered. `None`, as for
+    /// every other parameter, saves [`plain`](Self::plain). Allocates.
+    fn saved_name(&self) -> Option<String> {
+        None
+    }
+
+    /// Selects what a [`saved_name`](Self::saved_name) named, and says
+    /// whether it did. `false`, as for every parameter that saves no names,
+    /// or when nothing has that name, leaves the value as it was.
+    fn restore_name(&self, name: &str) -> bool {
+        let _ = name;
+        false
+    }
+
     /// The identifier saved in state and sessions.
     fn id(&self) -> &str {
         self.info().id()
@@ -1169,8 +1186,14 @@ impl Param for BoolParam {
 /// assert_eq!(shape.index(), 2);
 /// ```
 ///
-/// The saved state holds the index, so only ever add new options at the end
-/// of the list; reordering or removing them changes what old sessions mean.
+/// The saved state holds the name of the option (see
+/// [`saved_name`](Param::saved_name)), not its index, so options may be
+/// added, reordered or removed without changing what old sessions mean. An
+/// option that has been renamed counts as removed: the parameter keeps the
+/// value it has, and the load report lists it as unmatched. State saved
+/// before names were saved holds the index, and still loads as one. Two
+/// options with exactly the same name are saved by index, since a name
+/// could not tell them apart.
 ///
 /// Text reads as the option whose name it is exactly, then as one whose
 /// name it is once outer white space is removed from both, then ignoring
@@ -1297,6 +1320,22 @@ impl Param for ChoiceParam {
     }
     fn stored_plain(&self, value: f64) -> Option<f64> {
         (!value.is_nan()).then(|| (self.snap(value) as usize).min(self.choices.len() - 1) as f64)
+    }
+    fn saved_name(&self) -> Option<String> {
+        let name = &self.choices[self.index()];
+        let unique = self.choices.iter().filter(|choice| *choice == name).count() == 1;
+        unique.then(|| name.clone())
+    }
+    fn restore_name(&self, name: &str) -> bool {
+        // The exact name first, as `text_to_plain` does; the looser readings
+        // after it forgive a file edited by hand.
+        match matching_name(&self.choices, name) {
+            Some(index) => {
+                self.set_index(index);
+                true
+            }
+            None => false,
+        }
     }
     fn describe(&self) -> ParamDescription {
         let scale = ParamScale::Stepped {

@@ -1511,6 +1511,13 @@ impl<P: Plugin> Instance<P> {
                 let Some(event) = (unsafe { read::<clap_event_param_value>(header) }) else {
                     return;
                 };
+                // A NaN is not a value: the event is dropped here, so that
+                // no plugin has to defend itself against it. (An infinity is
+                // a position beyond the range, and `from_clap` turns it into
+                // the range's nearer end.)
+                if event.value.is_nan() {
+                    return;
+                }
                 let (Some(index), Some(param)) =
                     (self.index_of(event.param_id), self.param(event.param_id))
                 else {
@@ -1550,6 +1557,11 @@ impl<P: Plugin> Instance<P> {
                 let Some(event) = (unsafe { read::<clap_event_param_mod>(header) }) else {
                     return;
                 };
+                // As for a value, a NaN is dropped; an amount of infinity
+                // has no end of a range to stand for, so it is dropped too.
+                if !event.amount.is_finite() {
+                    return;
+                }
                 let (Some(index), Some(param)) =
                     (self.index_of(event.param_id), self.param(event.param_id))
                 else {
@@ -1982,6 +1994,10 @@ unsafe extern "C" fn params_flush<P: Plugin>(
                 // A value for one note is not the parameter's value, and
                 // with no block there is no note for it to reach.
                 if event.note_id >= 0 || event.key >= 0 {
+                    return;
+                }
+                // A NaN: dropped, as in `convert`.
+                if event.value.is_nan() {
                     return;
                 }
                 let (Some(index), Some(param)) = (
