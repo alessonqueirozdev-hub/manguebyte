@@ -232,7 +232,7 @@ fn ports_follow_the_layout_the_plugin_declares() {
     // It says when a note's voice has ended (`NOTE_ENDS`), which CLAP
     // matches to the note on the input port; it plays no notes of its own,
     // so it has no note output port for a host to show.
-    assert!(!Pluck::NOTE_OUTPUT && Pluck::NOTE_ENDS);
+    const { assert!(!Pluck::NOTE_OUTPUT && Pluck::NOTE_ENDS) };
     assert!(plugin.note_outputs().is_empty());
 
     assert_eq!(plugin.latency(), 0);
