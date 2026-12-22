@@ -349,12 +349,14 @@ fn parameters_are_the_ones_the_plugin_declares() {
     assert_eq!(expected.len(), 6);
     // The plugin's own six, then one hidden parameter for each of the 13
     // controllers of the default `MidiControllers::MUSICAL`, shared by every
-    // MIDI channel. (Before plugins declared their controllers, it was one
-    // for each of the 130 VST 3 numbers on each of 16 channels: 2,086 in
-    // all.)
+    // MIDI channel, then the one the wrapper adds because the plugin has
+    // factory presets: the program-change parameter. (Before plugins
+    // declared their controllers, it was one for each of the 130 VST 3
+    // numbers on each of 16 channels: 2,086 in all.)
     assert!(!Pluck::MIDI_CONTROLLERS.is_per_channel());
     assert_eq!(Pluck::MIDI_CONTROLLERS.len(), 13);
-    assert_eq!(plugin.params().len(), 6 + 13);
+    assert!(!Pluck::PRESETS.is_empty());
+    assert_eq!(plugin.params().len(), 6 + 13 + 1);
 
     for (listed, declared) in plugin.params().iter().zip(expected) {
         assert_eq!(listed.id, vst3_id(declared.param_id()));
@@ -384,10 +386,31 @@ fn parameters_are_the_ones_the_plugin_declares() {
             Some(declared.plain_to_normalized(plain))
         );
     }
-    for hidden in &plugin.params()[6..] {
+    for hidden in &plugin.params()[6..6 + 13] {
         assert!(hidden.flags.hidden && !hidden.flags.automatable);
+        assert!(!hidden.flags.program_change);
         assert_eq!(hidden.unit_id, 1);
     }
+    // The program parameter is the wrapper's, not the plugin's: the host
+    // tells it by its flag, and it is the only one that has it. It lists
+    // one step for each preset beyond the first, and is not hidden, so a
+    // host can show it, nor automatable, so it is not offered for
+    // automation as a knob.
+    let programs: Vec<_> = plugin
+        .params()
+        .iter()
+        .filter(|listed| listed.flags.program_change)
+        .collect();
+    assert_eq!(programs.len(), 1, "{programs:?}");
+    let program = programs[0];
+    assert_eq!(program.title, "Program");
+    assert!(program.flags.list && !program.flags.hidden && !program.flags.automatable);
+    assert_eq!(program.step_count as usize, Pluck::PRESETS.len() - 1);
+    assert_eq!(program.default, 0.0);
+    assert!(
+        std::ptr::eq(program, plugin.params().last().unwrap()),
+        "it comes after the plugin's own parameters"
+    );
 
     // The controllers the plugin maps, which is how VST 3 delivers them.
     let bend = plugin
@@ -409,7 +432,7 @@ fn parameters_are_the_ones_the_plugin_declares() {
     assert_eq!(plugin.midi_mapping(0, 74), None);
     assert_eq!(plugin.midi_mapping(16, 64), None);
     assert_eq!(plugin.midi_mapping(0, 130), None);
-    let titles: Vec<_> = plugin.params()[6..]
+    let titles: Vec<_> = plugin.params()[6..6 + 13]
         .iter()
         .map(|hidden| hidden.title.as_str())
         .collect();
