@@ -23,8 +23,8 @@ use manguebyte_dsp::{ProcessContext, ProcessSpec, Processor, Transport};
 use manguebyte_graph::Graph;
 use manguebyte_host::clap::clap_sys::version::CLAP_VERSION;
 use manguebyte_host::clap::{
-    ClapError, ClapLibrary, ClapProcessor, HostEvent, ParamsRescan, ProcessFailure, ProcessStatus,
-    Tail,
+    ClapError, ClapLibrary, ClapProcessor, HostEvent, OutputKind, ParamsRescan, ProcessFailure,
+    ProcessStatus, Tail,
 };
 use manguebyte_midi::MidiMessage;
 use manguebyte_params::{Param, ParamSet};
@@ -228,7 +228,19 @@ fn ports_follow_the_layout_the_plugin_declares() {
     };
     assert!(notes.clap && notes.midi);
     assert_eq!(notes.name, "Notes");
-    assert!(plugin.note_outputs().is_empty());
+
+    // It plays no notes of its own, but it says when a note's voice has
+    // ended (`NOTE_ENDS`), and that travels on a note output port, in the
+    // four dialects, CLAP's own preferred.
+    assert!(!Pluck::NOTE_OUTPUT && Pluck::NOTE_ENDS);
+    let [ends] = plugin.note_outputs() else {
+        panic!(
+            "expected one note output, found {:?}",
+            plugin.note_outputs()
+        );
+    };
+    assert_eq!(ends.name, "Notes out");
+    assert!(ends.clap && ends.midi && ends.midi_mpe && ends.midi2);
 
     assert_eq!(plugin.latency(), 0);
     assert_eq!(
@@ -742,7 +754,15 @@ fn state_survives_a_round_trip_through_the_hosts_streams() {
     let expected_second = harness.render(2_048);
     assert_same_bits(&first, &expected_first, "before the state was loaded");
     assert_same_bits(&second, &expected_second, "after the state was loaded");
-    assert!(processor.output_events().is_empty());
+    // The only thing the plugin sends is the end of a note.
+    assert!(
+        processor
+            .output_events()
+            .iter()
+            .all(|event| matches!(event.kind, OutputKind::NoteEnd { .. })),
+        "{:?}",
+        processor.output_events()
+    );
 }
 
 // --- Life cycle -----------------------------------------------------------
