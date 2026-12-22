@@ -54,8 +54,10 @@ name.
   again, to restore a project or start a render, would otherwise undo what
   a person edited since. The last loaded is kept apart from the last
   chosen, which `setParamNormalized` writes before the block that carries
-  the choice. To get a preset back after editing it, choose another and
-  then it.
+  the choice. A restored state sets both to what the parameter then reports,
+  so that a state equal to a preset, edited afterwards, goes on reporting
+  that preset and not the instance's first. To get a preset back after
+  editing it, choose another and then it.
 - Audio Units: `kAudioUnitProperty_FactoryPresets`, and
   `kAudioUnitProperty_PresentPreset` applies a factory preset.
 - LV2: `pset:Preset` resources in a presets file of the bundle, a value for
