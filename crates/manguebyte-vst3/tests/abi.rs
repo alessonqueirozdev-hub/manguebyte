@@ -28,7 +28,7 @@ use manguebyte_core::{AtomicF64, AudioBuffer, NoDenormals, ParamId};
 use manguebyte_dsp::event::{EventKind, Expression, NoteRef};
 use manguebyte_dsp::{ProcessContext, ProcessSpec, Processor, Synth, Voice, split_at_events};
 use manguebyte_midi::MidiMessage;
-use manguebyte_params::{BoolParam, ChoiceParam, FloatParam, FloatRange, param_set};
+use manguebyte_params::{BoolParam, ChoiceParam, FloatParam, FloatRange, Param, param_set};
 use manguebyte_plugin::{
     AudioLayout, MidiController, MidiControllers, Plugin, PluginInfo, PluginKind,
 };
@@ -3051,4 +3051,326 @@ fn a_plugin_that_states_no_tail_reports_an_infinite_one() {
             "after activation the host sees the tail the plugin stated"
         )
     }
+}
+
+// --- Latency and tail that move, reset, and the order inside a frame ---------
+
+/// The host's `IComponentHandler`, which keeps the flags of every
+/// `restartComponent` it gets.
+struct Restarts {
+    flags: RefCell<Vec<i32>>,
+}
+
+impl Class for Restarts {
+    type Interfaces = (vst::IComponentHandler,);
+}
+
+impl vst::IComponentHandlerTrait for Restarts {
+    unsafe fn beginEdit(&self, _id: u32) -> tresult {
+        kResultOk
+    }
+    unsafe fn performEdit(&self, _id: u32, _value: f64) -> tresult {
+        kResultOk
+    }
+    unsafe fn endEdit(&self, _id: u32) -> tresult {
+        kResultOk
+    }
+    unsafe fn restartComponent(&self, flags: i32) -> tresult {
+        self.flags.borrow_mut().push(flags);
+        kResultOk
+    }
+}
+
+impl Restarts {
+    /// Gives a new handler to the host's controller.
+    fn give_to(host: &Host) -> ComWrapper<Restarts> {
+        let handler = ComWrapper::new(Restarts {
+            flags: RefCell::new(Vec::new()),
+        });
+        let pointer = handler
+            .as_com_ref::<vst::IComponentHandler>()
+            .unwrap()
+            .as_ptr();
+        unsafe { assert_eq!(host.controller.setComponentHandler(pointer), kResultOk) };
+        handler
+    }
+
+    /// The flags of every restart asked for since the last call.
+    fn take(&self) -> Vec<i32> {
+        std::mem::take(&mut *self.flags.borrow_mut())
+    }
+}
+
+struct TimedParams {
+    knob: FloatParam,
+    decay: FloatParam,
+}
+param_set!(TimedParams { knob, decay });
+
+const KNOB: ParamId = ParamId::from_name("knob");
+const DECAY: ParamId = ParamId::from_name("decay");
+
+static TIMED_PARAMS: Mutex<Option<Arc<TimedParams>>> = Mutex::new(None);
+/// How many times `Timed::reset` ran.
+static TIMED_RESETS: AtomicU32 = AtomicU32::new(0);
+/// What the last blocks showed the plugin, as `offset * 10 + code`: 1 for
+/// a value of `knob`, 2 for a note on, 3 for a note off.
+static TIMED_SEEN: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
+static TIMED_SEEN_LEN: AtomicU32 = AtomicU32::new(0);
+/// The plugins above share globals.
+static TIMED: Mutex<()> = Mutex::new(());
+
+/// An instrument whose latency follows `knob` and whose tail follows
+/// `decay`, both in frames, and that notes what it sees.
+struct Timed {
+    params: Arc<TimedParams>,
+}
+
+impl Plugin for Timed {
+    const INFO: PluginInfo = PluginInfo {
+        id: "org.manguebyte.test.timed",
+        name: "Timed",
+        vendor: "Manguebyte",
+        version: "0.1.0",
+        description: "Latency and tail that move",
+        kind: PluginKind::Instrument,
+    };
+    const LAYOUT: AudioLayout = AudioLayout::STEREO_INSTRUMENT;
+    type Params = TimedParams;
+
+    fn new() -> Self {
+        let params = Arc::new(TimedParams {
+            knob: FloatParam::new("knob", "Knob", FloatRange::linear(0.0, 1_000.0), 10.0),
+            decay: FloatParam::new("decay", "Decay", FloatRange::linear(0.0, 1_000.0), 20.0),
+        });
+        *TIMED_PARAMS.lock().unwrap() = Some(Arc::clone(&params));
+        Self { params }
+    }
+    fn params(&self) -> Arc<TimedParams> {
+        Arc::clone(&self.params)
+    }
+    fn prepare(&mut self, _: &ProcessSpec) {}
+    fn process(&mut self, _: &mut AudioBuffer<f32>, context: &ProcessContext<'_, f32>) {
+        for event in context.events.iter() {
+            let code = match event.kind {
+                EventKind::ParamValue { param: KNOB, .. } => 1,
+                EventKind::NoteOn { .. } => 2,
+                EventKind::NoteOff { .. } => 3,
+                _ => continue,
+            };
+            let at = TIMED_SEEN_LEN.load(Ordering::Relaxed) as usize;
+            if let Some(slot) = TIMED_SEEN.get(at) {
+                slot.store(event.offset * 10 + code, Ordering::Relaxed);
+                TIMED_SEEN_LEN.store(at as u32 + 1, Ordering::Relaxed);
+            }
+        }
+    }
+    fn reset(&mut self) {
+        TIMED_RESETS.fetch_add(1, Ordering::Relaxed);
+    }
+    fn latency_samples(&self) -> usize {
+        self.params.knob.value() as usize
+    }
+    fn tail_samples(&self) -> manguebyte_plugin::Tail {
+        manguebyte_plugin::Tail::Samples(self.params.decay.value() as usize)
+    }
+}
+
+/// A `Timed` host with its handler, activated at 48 kHz, and the lock that
+/// keeps the other `Timed` tests away.
+fn timed_host() -> (
+    std::sync::MutexGuard<'static, ()>,
+    Host,
+    ComWrapper<Restarts>,
+) {
+    let guard = TIMED.lock().unwrap_or_else(|poison| poison.into_inner());
+    let host = Host::new::<Timed>(plugin_factory::<Timed>());
+    let handler = Restarts::give_to(&host);
+    host.activate(48_000.0, 64);
+    TIMED_RESETS.store(0, Ordering::Relaxed);
+    TIMED_SEEN_LEN.store(0, Ordering::Relaxed);
+    (guard, host, handler)
+}
+
+impl Host {
+    fn latency(&self) -> u32 {
+        unsafe { self.processor.getLatencySamples() }
+    }
+
+    fn tail(&self) -> u32 {
+        unsafe { self.processor.getTailSamples() }
+    }
+
+    /// A call the host makes on the main thread, which may carry a restart.
+    fn main_thread_call(&self) {
+        unsafe {
+            assert_eq!(
+                self.controller.setComponentState(ptr::null_mut()),
+                kResultOk
+            );
+        }
+    }
+
+    /// One block of silence, with these points of `Timed`'s parameters
+    /// (normalized) and these events.
+    fn timed_block(&self, changes: Vec<(u32, Vec<(i32, f64)>)>, events: Vec<vst::Event>) {
+        let processed = self.process(&mut stereo(0.0, 64), 64, None, changes, events, None);
+        assert_eq!(processed.status, kResultOk);
+        assert_eq!(processed.heap_calls, 0, "process used the heap");
+    }
+}
+
+#[test]
+fn a_latency_that_moves_is_answered_at_once_and_the_host_is_told_once() {
+    let (_guard, host, handler) = timed_host();
+    let latency_changed = vst::RestartFlags_::kLatencyChanged as i32;
+    assert_eq!((host.latency(), host.tail()), (10, 20));
+    assert_eq!(handler.take(), [], "activation had nothing to tell");
+
+    // Blocks in which nothing moved ask for nothing.
+    host.timed_block(vec![], vec![]);
+    host.timed_block(vec![(param_id(KNOB), vec![(5, 0.0101)])], vec![]);
+    host.main_thread_call();
+    assert_eq!(handler.take(), []);
+
+    // The latency follows the parameter in the block where it moved.
+    host.timed_block(vec![(param_id(KNOB), vec![(5, 0.5)])], vec![]);
+    assert_eq!(host.latency(), 500);
+    assert_eq!(host.tail(), 20);
+    assert_eq!(
+        handler.take(),
+        [],
+        "nothing reaches the host from `process`"
+    );
+
+    // The next call on the main thread carries one restart, and only one.
+    host.main_thread_call();
+    assert_eq!(handler.take(), [latency_changed]);
+    host.main_thread_call();
+    unsafe { assert_eq!(host.component.setActive(0), kResultOk) };
+    assert_eq!(handler.take(), []);
+}
+
+#[test]
+fn a_tail_that_moves_is_answered_at_once_and_needs_no_restart() {
+    let (_guard, host, handler) = timed_host();
+    host.timed_block(vec![(param_id(DECAY), vec![(0, 0.25)])], vec![]);
+    assert_eq!(host.tail(), 250);
+    assert_eq!(host.latency(), 10);
+    host.main_thread_call();
+    unsafe { assert_eq!(host.component.setActive(0), kResultOk) };
+    assert_eq!(handler.take(), []);
+}
+
+#[test]
+fn a_new_latency_and_new_names_share_one_restart() {
+    let (_guard, host, handler) = timed_host();
+    let both =
+        vst::RestartFlags_::kLatencyChanged as i32 | vst::RestartFlags_::kParamTitlesChanged as i32;
+    TIMED_PARAMS
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap()
+        .decay
+        .info()
+        .set_display_name("Release");
+    host.timed_block(vec![(param_id(KNOB), vec![(0, 0.125)])], vec![]);
+    assert_eq!(host.latency(), 125);
+    unsafe { assert_eq!(host.component.setActive(0), kResultOk) };
+    assert_eq!(handler.take(), [both]);
+    host.main_thread_call();
+    assert_eq!(handler.take(), []);
+}
+
+#[test]
+fn a_new_latency_waits_for_a_handler() {
+    let (_guard, host, handler) = timed_host();
+    drop(handler);
+    unsafe {
+        assert_eq!(
+            host.controller.setComponentHandler(ptr::null_mut()),
+            kResultOk
+        );
+    }
+    host.timed_block(vec![(param_id(KNOB), vec![(0, 0.75)])], vec![]);
+    host.main_thread_call();
+    let handler = Restarts::give_to(&host);
+    assert_eq!(
+        handler.take(),
+        [vst::RestartFlags_::kLatencyChanged as i32],
+        "the handler was told as soon as it was given"
+    );
+}
+
+#[test]
+fn stopping_the_blocks_resets_the_plugin_and_starting_them_does_not() {
+    let (_guard, host, _handler) = timed_host();
+    // `activate` has already called `setProcessing(true)`.
+    assert_eq!(TIMED_RESETS.load(Ordering::Relaxed), 0);
+    host.timed_block(vec![], vec![]);
+    unsafe {
+        assert_eq!(host.processor.setProcessing(0), kResultOk);
+        assert_eq!(TIMED_RESETS.load(Ordering::Relaxed), 1);
+        // Already stopped: nothing to stop.
+        assert_eq!(host.processor.setProcessing(0), kResultOk);
+        assert_eq!(TIMED_RESETS.load(Ordering::Relaxed), 1);
+        assert_eq!(host.processor.setProcessing(1), kResultOk);
+        assert_eq!(TIMED_RESETS.load(Ordering::Relaxed), 1);
+        assert_eq!(host.processor.setProcessing(1), kResultOk);
+        assert_eq!(TIMED_RESETS.load(Ordering::Relaxed), 1);
+        assert_eq!(host.processor.setProcessing(0), kResultOk);
+    }
+    assert_eq!(TIMED_RESETS.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn a_block_that_started_processing_by_itself_is_reset_when_processing_stops() {
+    // Not every host announces `setProcessing(true)`.
+    let _guard = TIMED.lock().unwrap_or_else(|poison| poison.into_inner());
+    let host = Host::new::<Timed>(plugin_factory::<Timed>());
+    let mut setup = vst::ProcessSetup {
+        processMode: vst::ProcessModes_::kRealtime as i32,
+        symbolicSampleSize: vst::SymbolicSampleSizes_::kSample32 as i32,
+        maxSamplesPerBlock: 64,
+        sampleRate: 48_000.0,
+    };
+    unsafe {
+        assert_eq!(host.processor.setupProcessing(&mut setup), kResultOk);
+        assert_eq!(host.component.setActive(1), kResultOk);
+    }
+    TIMED_RESETS.store(0, Ordering::Relaxed);
+    host.timed_block(vec![], vec![]);
+    unsafe { assert_eq!(host.processor.setProcessing(0), kResultOk) };
+    assert_eq!(TIMED_RESETS.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_component_that_was_never_prepared_has_nothing_to_reset() {
+    let _guard = TIMED.lock().unwrap_or_else(|poison| poison.into_inner());
+    let host = Host::new::<Timed>(plugin_factory::<Timed>());
+    TIMED_RESETS.store(0, Ordering::Relaxed);
+    unsafe {
+        assert_eq!(host.processor.setProcessing(1), kResultOk);
+        assert_eq!(host.processor.setProcessing(0), kResultOk);
+    }
+    assert_eq!(TIMED_RESETS.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn within_a_frame_the_value_comes_before_the_notes() {
+    let (_guard, host, _handler) = timed_host();
+    // The host lists the events in its own order, the notes at frame 10 as
+    // it likes; the point on the same frame is still the first thing the
+    // plugin sees there, then the note on, then the note off.
+    host.timed_block(
+        vec![(param_id(KNOB), vec![(10, 0.5)])],
+        vec![note_on(10, 60, 1, 0.0), note_off(10, 60, 1)],
+    );
+    let seen: Vec<u32> = TIMED_SEEN[..TIMED_SEEN_LEN.load(Ordering::Relaxed) as usize]
+        .iter()
+        .map(|slot| slot.load(Ordering::Relaxed))
+        .filter(|seen| seen / 10 == 10)
+        .collect();
+    assert_eq!(seen, [101, 102, 103], "value, note on, note off");
 }

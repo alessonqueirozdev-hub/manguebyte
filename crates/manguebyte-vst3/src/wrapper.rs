@@ -15,6 +15,8 @@
 //! - `process` is called on the audio thread.
 //! - `setupProcessing` and `setActive` are called on the main thread, and
 //!   only while the component is not processing.
+//! - `setProcessing` is never concurrent with `process`: it is what starts
+//!   and stops the blocks.
 //! - Everything else is called on the main thread, possibly while `process`
 //!   is running.
 //!
@@ -55,18 +57,31 @@
 //! comparing values, which would report the host's automation and restored
 //! state back to it as a person's edits.
 //!
-//! # New parameter names
+//! # Telling the host what changed
 //!
 //! `getParameterInfo` always gives a parameter's current display name,
 //! short name and unit. When the set's
 //! [`labels_version`](ParamSet::labels_version) has moved since the host
 //! was last told, the host is asked once to read every title again,
 //! `restartComponent(kParamTitlesChanged)`, however many parameters were
-//! renamed. VST 3 has no way for a plugin to ask for a call on the main
-//! thread, so this is checked where the host calls in anyway: `setActive`,
-//! `setState`, `setComponentState` and `setComponentHandler`, and an open
-//! editor's `values_changed`, which asks for both values and titles in one
-//! restart (ADR 0020).
+//! renamed.
+//!
+//! A plugin's latency and tail may change while it runs
+//! ([`Plugin::latency_samples`], [`Plugin::tail_samples`]). After every
+//! block with audio the audio thread asks a [`Timing`] what moved, and
+//! stores the new values at once in the atomics `getLatencySamples` and
+//! `getTailSamples` answer from, so a host that polls them hears the new
+//! value on its next call. A new tail needs nothing more: VST 3 hosts read
+//! it when they need it. A new latency also raises a flag, which the main
+//! thread turns into `restartComponent(kLatencyChanged)`, because a host
+//! reads the latency only when told it changed (ADR 0033).
+//!
+//! VST 3 has no way for a plugin to ask for a call on the main thread, so
+//! both are checked where the host calls in anyway ([`Component::tell_host`]):
+//! `setActive`, `setState`, `setComponentState` and `setComponentHandler`,
+//! and an open editor's `values_changed`, which asks for both values and
+//! whatever else is pending in one restart (ADR 0020). Everything pending
+//! goes in one `restartComponent` call.
 
 // The bindings give enumerations a different integer type on Windows than
 // elsewhere, so a cast that is needed on one platform is redundant on the
@@ -89,9 +104,9 @@ use manguebyte_midi::MidiMessage;
 use manguebyte_params::{Param, ParamSet};
 use manguebyte_plugin::{
     AudioLayout, AuxOutputs, MidiController, MidiControllers, ParamWatcher, Plugin, PluginKind,
-    Tail, apply_param_events, load_state, offered_layouts, save_state,
+    Tail, Timing, apply_param_events, load_state, offered_layouts, save_state,
 };
-use vst3::Steinberg::Vst::RestartFlags_::kParamTitlesChanged;
+use vst3::Steinberg::Vst::RestartFlags_::{kLatencyChanged, kParamTitlesChanged};
 use vst3::Steinberg::Vst::{self as vst, BusDirections_, BusTypes_, MediaTypes_};
 use vst3::Steinberg::{
     self as sb, FUnknown, IBStream, IBStreamTrait, IPluginBaseTrait, TBool, TUID, kInvalidArgument,
@@ -330,6 +345,9 @@ struct Audio<P> {
     notes: NoteSender,
     /// Parameter values as the plugin last saw them.
     watcher: ParamWatcher,
+    /// The latency and tail the host was last given, polled after every
+    /// block.
+    timing: Timing,
     /// Whether the plugin panicked in the last block, so that the next one
     /// with audio starts by announcing every parameter's value: the changes
     /// of the block it did not finish were stored and remembered as seen,
@@ -353,6 +371,9 @@ pub(crate) struct Controls {
     /// The parameters' [`labels_version`](ParamSet::labels_version) when
     /// the host was last asked to read their titles. Main thread only.
     labels_told: AtomicU64,
+    /// Set by the audio thread when the plugin's latency moved, until the
+    /// main thread has told the host (`kLatencyChanged`).
+    latency_untold: AtomicBool,
 }
 
 impl Controls {
@@ -383,6 +404,21 @@ impl Controls {
     pub(crate) fn take_new_labels(&self) -> bool {
         let now = self.params.labels_version();
         self.labels_told.swap(now, Ordering::Relaxed) != now
+    }
+
+    /// Main thread, about to ask the host to read again what changed: the
+    /// `restartComponent` flags for everything the host has not been told,
+    /// `kParamTitlesChanged` for new names and `kLatencyChanged` for a new
+    /// latency, or `0` for nothing. Each is noted as told by being asked.
+    pub(crate) fn take_host_news(&self) -> i32 {
+        let mut flags = 0;
+        if self.take_new_labels() {
+            flags |= kParamTitlesChanged as i32;
+        }
+        if self.latency_untold.swap(false, Ordering::Acquire) {
+            flags |= kLatencyChanged as i32;
+        }
+        flags
     }
 
     /// Makes the controller report the parameters' own values again, after
@@ -492,6 +528,7 @@ impl<P: Plugin> Component<P> {
         let shared: Arc<dyn ParamSet> = params.clone();
         let controls = Arc::new(Controls {
             labels_told: AtomicU64::new(shared.labels_version()),
+            latency_untold: AtomicBool::new(false),
             params: shared,
             ids,
             shown,
@@ -516,6 +553,8 @@ impl<P: Plugin> Component<P> {
             selected_unit: AtomicI32::new(vst::kRootUnitId),
             audio: UnsafeCell::new(Audio {
                 watcher: ParamWatcher::new(&*params),
+                // As the atomics start: no latency, an infinite tail.
+                timing: Timing::new(0, Tail::Infinite),
                 plugin,
                 sample_rate: 44_100.0,
                 max_block: 0,
@@ -576,18 +615,25 @@ impl<P: Plugin> Component<P> {
         self.controls.show_current_values();
     }
 
-    /// Main thread: if any parameter was renamed since the host was last
-    /// told, and the host has given a handler, asks it once to read every
-    /// parameter's title again (`restartComponent(kParamTitlesChanged)`).
+    /// Main thread: if any parameter was renamed, or the plugin's latency
+    /// changed, since the host was last told, and the host has given a
+    /// handler, asks it once to read again what changed: every parameter's
+    /// title (`kParamTitlesChanged`) and the latency (`kLatencyChanged`),
+    /// together in one `restartComponent` call.
     ///
     /// VST 3 gives a plugin no call on the main thread of its own, so this
     /// runs where the host calls the controller anyway: `setActive`, the
     /// state calls and `setComponentHandler`, and, from an open editor,
-    /// `values_changed` (see the view). A rename made while none of those
-    /// comes reaches the host at the next one (TECH_DEBT item 113).
-    fn tell_new_labels(&self) {
-        if self.handler.is_set() && self.controls.take_new_labels() {
-            self.handler.restart(kParamTitlesChanged as i32);
+    /// `values_changed` (see the view). News arising while none of those
+    /// comes reaches the host at the next one (TECH_DEBT item 113). Without
+    /// a handler nothing is taken, so it waits for one.
+    fn tell_host(&self) {
+        if !self.handler.is_set() {
+            return;
+        }
+        let flags = self.controls.take_host_news();
+        if flags != 0 {
+            self.handler.restart(flags);
         }
     }
 
@@ -1311,6 +1357,7 @@ impl<P: Plugin> vst::IComponentTrait for Component<P> {
                 self.latency.store(latency, Ordering::Relaxed);
                 let tail = vst3_tail(audio.plugin.tail_samples());
                 self.tail.store(tail, Ordering::Relaxed);
+                audio.timing = Timing::of(&audio.plugin);
             } else {
                 self.active.store(false, Ordering::Relaxed);
                 self.controls.running.store(false, Ordering::Relaxed);
@@ -1323,7 +1370,7 @@ impl<P: Plugin> vst::IComponentTrait for Component<P> {
             }
             // The audio state is no longer used here: the host may call
             // back from inside the handler.
-            self.tell_new_labels();
+            self.tell_host();
             kResultOk
         })
     }
@@ -1363,7 +1410,7 @@ impl<P: Plugin> vst::IComponentTrait for Component<P> {
                 Ok(_) => {
                     self.show_current_values();
                     // A plugin may rename parameters as it loads.
-                    self.tell_new_labels();
+                    self.tell_host();
                     kResultOk
                 }
                 Err(_) => kResultFalse,
@@ -1479,6 +1526,11 @@ impl<P: Plugin> vst::IAudioProcessorTrait for Component<P> {
     }
 
     unsafe fn getLatencySamples(&self) -> u32 {
+        // What the plugin said when it was activated, or after the last
+        // block in which it said something else: the audio thread keeps it
+        // current (see `process`), so a host that polls this hears a new
+        // latency at once, and one that waits to be told hears of it from
+        // `restartComponent(kLatencyChanged)` (see `tell_host`).
         self.latency.load(Ordering::Relaxed)
     }
 
@@ -1502,8 +1554,29 @@ impl<P: Plugin> vst::IAudioProcessorTrait for Component<P> {
     }
 
     unsafe fn setProcessing(&self, state: TBool) -> tresult {
-        self.controls.running.store(state != 0, Ordering::Relaxed);
-        kResultOk
+        guard(kResultFalse, || {
+            let was_running = self.controls.running.swap(state != 0, Ordering::Relaxed);
+            if was_running && state == 0 {
+                // Processing stops: the plugin starts again from silence,
+                // as it does when the component is deactivated, so that
+                // what it held (a tail, a held note) is not heard when
+                // blocks come again. `setProcessing(true)` resets nothing.
+                //
+                // SAFETY: the VST 3 specification does not allow
+                // `setProcessing` to run while `process` does (it is the
+                // call that starts and stops the blocks), so the audio
+                // state is used by this one call, as in `setActive`. A host
+                // that broke that rule would make this a data race.
+                let audio = unsafe { &mut *self.audio.get() };
+                if audio.prepared {
+                    audio.plugin.reset();
+                    audio.held.clear();
+                    audio.input.reset();
+                    audio.notes.reset();
+                }
+            }
+            kResultOk
+        })
     }
 
     unsafe fn process(&self, data: *mut vst::ProcessData) -> tresult {
@@ -1576,17 +1649,30 @@ impl<P: Plugin> vst::IAudioProcessorTrait for Component<P> {
                 &mut audio.aux,
             );
             output.clear();
+            let timing = &mut audio.timing;
+            // After the block, what the plugin now says of its latency and
+            // tail; both are real-time safe calls.
             let finished = catch_unwind(AssertUnwindSafe(|| {
                 plugin.process_with_aux(buffer, &context, output, aux);
-            }))
-            .is_ok();
-            if !finished {
+                timing.poll(&*plugin)
+            }));
+            let Ok(changes) = finished else {
                 // The plugin panicked. The host is told the block failed,
                 // and the next block with audio starts with every
                 // parameter's value, since the changes of this one may not
                 // have reached the plugin.
                 audio.resend_values = true;
                 return kResultFalse;
+            };
+            // What the host reads from now on is the new value; only a new
+            // latency also needs the host to be told (`tell_host`).
+            if let Some(latency) = changes.latency {
+                let latency = u32::try_from(latency).unwrap_or(u32::MAX);
+                self.latency.store(latency, Ordering::Relaxed);
+                self.controls.latency_untold.store(true, Ordering::Release);
+            }
+            if let Some(tail) = changes.tail {
+                self.tail.store(vst3_tail(tail), Ordering::Relaxed);
             }
 
             // SAFETY: the bus pointers in `data` are valid for this call.
@@ -1609,8 +1695,9 @@ impl<P: Plugin> vst::IAudioProcessorTrait for Component<P> {
     }
 
     unsafe fn getTailSamples(&self) -> u32 {
-        // The tail the plugin stated when it was activated (see `vst3_tail`);
-        // infinite before activation, so nothing is ever cut off.
+        // The tail the plugin states now, as of the last block (see
+        // `vst3_tail`); infinite before activation, so nothing is ever cut
+        // off.
         self.tail.load(Ordering::Relaxed)
     }
 }
@@ -1622,7 +1709,7 @@ impl<P: Plugin> vst::IEditControllerTrait for Component<P> {
             // so there is nothing to read; the controller only has to report
             // it, with any names the load gave the parameters.
             self.show_current_values();
-            self.tell_new_labels();
+            self.tell_host();
             kResultOk
         })
     }
@@ -1786,7 +1873,7 @@ impl<P: Plugin> vst::IEditControllerTrait for Component<P> {
             let handler = unsafe { ComRef::from_raw(handler) }.map(|handler| handler.to_com_ptr());
             self.handler.set(handler);
             // Names given before there was a handler to tell.
-            self.tell_new_labels();
+            self.tell_host();
             kResultOk
         })
     }

@@ -1531,6 +1531,94 @@ fn latency_is_reported_on_its_port() {
     assert_eq!(ran.latency, 7.0, "a block of no frames reports it too");
 }
 
+struct LookaheadParams {
+    frames: FloatParam,
+}
+param_set!(LookaheadParams { frames });
+
+const LOOKAHEAD_FRAMES: ParamId = ParamId::from_name("frames");
+
+/// Passes its input through and states a latency of as many frames as its
+/// parameter says, as the plugin has heard it: the latency moves inside
+/// `process`, as a look-ahead that is turned while the plugin runs does.
+struct Lookahead {
+    params: Arc<LookaheadParams>,
+    latency: usize,
+}
+
+impl Plugin for Lookahead {
+    const INFO: PluginInfo = PluginInfo {
+        id: "org.manguebyte.test.lookahead",
+        name: "Lookahead",
+        vendor: "Manguebyte",
+        version: "0.1.0",
+        description: "Moves its latency",
+        kind: PluginKind::Effect,
+    };
+    const LAYOUT: AudioLayout = AudioLayout::STEREO_EFFECT;
+    type Params = LookaheadParams;
+
+    fn new() -> Self {
+        Self {
+            params: Arc::new(LookaheadParams {
+                frames: FloatParam::new("frames", "Frames", FloatRange::linear(0.0, 4_000.0), 0.0),
+            }),
+            latency: 0,
+        }
+    }
+    fn params(&self) -> Arc<LookaheadParams> {
+        Arc::clone(&self.params)
+    }
+    fn prepare(&mut self, _: &ProcessSpec) {}
+    fn process(&mut self, _: &mut AudioBuffer<f32>, context: &ProcessContext<'_, f32>) {
+        for event in context.events.iter() {
+            if let EventKind::ParamValue { param, value } = event.kind {
+                if param == LOOKAHEAD_FRAMES {
+                    self.latency = value as usize;
+                }
+            }
+        }
+    }
+    fn latency_samples(&self) -> usize {
+        self.latency
+    }
+}
+
+/// A latency that moves while the plugin runs shows on the port of the
+/// block it moved in, and stays until it moves again. A block of no frames
+/// cannot have moved it, and reports what the last block did.
+#[test]
+fn a_latency_that_moves_between_blocks_is_written_to_the_port_of_that_block() {
+    let _guard = one_at_a_time();
+    let mut host = Host::<Lookahead>::new(manguebyte_lv2::descriptor!(Lookahead), Offer::USUAL);
+    let input = ones(64);
+    let ran = host.run(&[&input, &input], 64, &Seq::new());
+    assert_eq!(ran.latency, 0.0);
+
+    host.params[0] = 128.0;
+    let ran = host.run(&[&input, &input], 64, &Seq::new());
+    assert_eq!(ran.heap_calls, 0, "run used the heap");
+    assert_eq!(ran.latency, 128.0, "the block that moved it reports it");
+
+    // The control port moves, but a block of no frames only stores it.
+    host.params[0] = 300.0;
+    let ran = host.run(&[], 0, &Seq::new());
+    assert_eq!(ran.latency, 128.0, "no frames, no new latency");
+    let ran = host.run(&[&input, &input], 64, &Seq::new());
+    assert_eq!(ran.latency, 300.0);
+
+    // Nothing moved: the same, block after block.
+    for _ in 0..3 {
+        let ran = host.run(&[&input, &input], 64, &Seq::new());
+        assert_eq!(ran.latency, 300.0);
+    }
+
+    // And back down.
+    host.params[0] = 0.0;
+    let ran = host.run(&[&input, &input], 64, &Seq::new());
+    assert_eq!(ran.latency, 0.0);
+}
+
 #[test]
 fn the_notify_port_is_written_as_an_empty_sequence() {
     let _guard = one_at_a_time();

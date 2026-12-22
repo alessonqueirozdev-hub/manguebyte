@@ -40,6 +40,7 @@ says where. Nothing here contains JUCE code: see
 | [Instruments ready to play](#16-instruments-ready-to-play-measured-in-tests) | Classes to build an instrument from; none ready to play | Synthesised and modelled instruments and drum kits, their tuning and spectra measured in tests | [`instruments`](../crates/manguebyte-dsp/src/instruments) |
 | [Changing the audio device](#17-changing-the-audio-device-in-the-middle-of-a-song) | The device stops, and the callback is prepared again for the next one | Prepared once; the output changes under the engine with a crossfade or a short faded gap, the engine's output the same bit for bit | [`hotswap.rs`](../crates/manguebyte-devices/tests/hotswap.rs) |
 | [Overload](#18-instruments-that-play-less-rather-than-glitch-under-overload) | The load is measured and reported | A budget learnt from each block's time, which the framework's instruments spend by thinning voices; offline renders whole | [`governed.rs`](../crates/manguebyte-dsp/tests/governed.rs) |
+| [What a plugin tells its host](#19-what-a-plugin-tells-its-host-is-tested-without-one) | A latency is set with `setLatencySamples` and the host told by the plugin; checked in a host | Asked again after every block and told by each wrapper in its format's way; one frame's events in a fixed order; all tested without a host | [`harness.rs`](../crates/manguebyte-plugin/src/harness.rs), [`timing.rs`](../crates/manguebyte-clap/tests/timing.rs), [`latency.rs`](../crates/manguebyte-plugin/tests/latency.rs) |
 
 ## 1. Automation on the exact sample
 
@@ -741,6 +742,45 @@ is one tier of one unit, so a synth of them only counts voices whatever
 each costs. The Audio Unit and LV2 wrappers do not mark an offline render
 yet, and `manguebyte-host` does not pass the mark on to plugins it hosts.
 [TECH_DEBT.md](TECH_DEBT.md) item 111 lists the rest.
+
+## 19. What a plugin tells its host is tested without one
+
+A plugin's latency and tail are facts a host needs to be told when they
+change: a look-ahead whose time was turned, a convolution whose new engine
+has another latency. JUCE's plugin sets its latency and has the host told
+(`setLatencySamples`, `updateHostDisplay`); whether the host heard is found
+out in a host.
+
+Here the plugin only answers `latency_samples` and `tail_samples`, which
+may change while it runs, and every wrapper asks again after each block and
+tells its host in its format's way (ADR 0033). `Harness` does the same
+asking and keeps what a host would have heard, so a test turns a knob and
+sees, with the frame, that the latency moved:
+
+```rust
+harness.automate(150, "look", 100.0);
+harness.render(128);
+assert_eq!(harness.take_latency_reports(), [(192, 100)]);
+```
+
+`harness::tests::a_latency_and_a_tail_that_move_are_reported_after_the_block_that_moved_them`
+does that, and `crates/manguebyte-plugin/tests/latency.rs` does it with a
+`Convolution` swapped from zero-latency to partition mode and back. Each
+wrapper's own test then checks that the harness's report is what the host
+hears through the format's real interface: CLAP's restart request and
+`tail.changed` (`crates/manguebyte-clap/tests/timing.rs`), VST 3's
+`restartComponent(kLatencyChanged)` and `getLatencySamples`, an Audio
+Unit's property listeners and LV2's latency port.
+
+The same page of the contract fixes the order of one frame's events:
+parameter values first, then notes and MIDI (ADR 0032). VST 3 hands a
+plugin two lists with no order between them, and the harness gives the
+order its wrapper gives, whatever order the test scheduled in.
+
+**Limit.** No DAW has been tried on any of it. A VST 3 host or an Audio
+Unit host hears of a change only at the next call that can carry the news
+([TECH_DEBT.md](TECH_DEBT.md) item 113 has the same limit for names), and
+a CLAP host restarts the plugin, which resets it.
 
 ## Where JUCE is ahead
 

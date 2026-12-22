@@ -150,6 +150,20 @@ impl HostRef {
         unsafe { request(self.0) };
     }
 
+    /// Asks the host to restart the plugin: deactivate it and activate it
+    /// again, so that it reads what is only read at activation. Safe on any
+    /// thread, the audio thread included.
+    pub(crate) fn request_restart(self) {
+        // SAFETY: valid or null, per `new`.
+        let Some(request) = (unsafe { self.0.as_ref() }).and_then(|host| host.request_restart)
+        else {
+            return;
+        };
+        // SAFETY: the host's own function with its own pointer, which CLAP
+        // marks thread-safe.
+        unsafe { request(self.0) };
+    }
+
     /// A copy of the host's extension `id`, or `None` if it offers none.
     ///
     /// # Safety

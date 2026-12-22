@@ -638,9 +638,8 @@ impl<P: Plugin> Harness<P> {
         // On one frame the parameters' values come first, then the rest,
         // each in the order scheduled: the order a VST 3 host's separate
         // lists of parameter points and events leave a plugin (ADR 0032).
-        let is_value = |item: &Scheduled| {
-            matches!(item, Scheduled::Event(EventKind::ParamValue { .. }))
-        };
+        let is_value =
+            |item: &Scheduled| matches!(item, Scheduled::Event(EventKind::ParamValue { .. }));
         for pass in [true, false] {
             for (at, item) in &scheduled[..due] {
                 if is_value(item) != pass {
@@ -648,7 +647,10 @@ impl<P: Plugin> Harness<P> {
                 }
                 let offset = at.saturating_sub(*position) as u32;
                 match item {
-                    Scheduled::Event(kind) => push(Event { offset, kind: *kind }),
+                    Scheduled::Event(kind) => push(Event {
+                        offset,
+                        kind: *kind,
+                    }),
                     Scheduled::Midi(message) => input.midi1(offset, *message, &mut push),
                     Scheduled::Packet(packet) => input.packet(offset, packet, &mut push),
                 }
@@ -1556,7 +1558,10 @@ mod tests {
         harness.render(128);
         assert_eq!(harness.take_latency_reports(), [(192, 100)]);
         assert_eq!(harness.take_tail_reports(), [(192, Tail::Samples(200))]);
-        assert_eq!((harness.latency(), harness.tail()), (100, Tail::Samples(200)));
+        assert_eq!(
+            (harness.latency(), harness.tail()),
+            (100, Tail::Samples(200))
+        );
 
         // The same answer again is not news, and a move back is.
         harness.render(64);

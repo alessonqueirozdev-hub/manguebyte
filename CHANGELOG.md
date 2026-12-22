@@ -7,6 +7,28 @@ break the API.
 
 ## Unreleased
 
+### Plugin formats
+
+- A plugin's latency and tail may change while it runs (ADR 0033, items 22
+  and 48): every wrapper asks `Plugin::latency_samples` and `tail_samples`
+  again after each block, through the new `manguebyte_plugin::Timing`, and
+  tells the host in the format's own way. CLAP stores the values and asks
+  the host to restart the plugin when the latency moved (it may only change
+  at activation) and calls `tail.changed` for the tail; VST 3 answers
+  `getLatencySamples` and `getTailSamples` at once and calls
+  `restartComponent(kLatencyChanged)`, in the same call as pending parameter
+  titles, at the next call that can carry it; an Audio Unit notifies the
+  listeners of `kAudioUnitProperty_Latency` and `TailTime`; LV2 writes its
+  latency port after every `run` and has no tail. `Harness::latency`,
+  `tail`, `take_latency_reports` and `take_tail_reports` show what a host
+  would have been told, so a convolution that swaps to an engine with
+  another latency is tested without a host.
+- One frame's events have an order (ADR 0032, item 27): parameter values
+  first, then the rest, each in the order added. The VST 3 wrapper always
+  did it; `Harness` now does too, whatever order a test schedules in, and
+  CLAP keeps the host's. The VST 3 wrapper calls `Plugin::reset` on
+  `setProcessing(false)`, as `Harness::reset` and CLAP's `deactivate` do.
+
 ### Interface
 
 - The piano keyboard plays a plugin's voices from its editor, and lights the
