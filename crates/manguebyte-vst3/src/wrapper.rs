@@ -77,10 +77,15 @@
 //!   next call that can carry a restart, as with a new latency.
 //! - Loading a preset only writes atomics, so the audio thread does it
 //!   without allocating, locking or panicking.
-//! - Choosing a program always loads it, even the current one, and the
-//!   edits made since are lost, as with any host's program change. The
-//!   parameter reports the preset whose values the plugin holds, or, if
-//!   it holds none, the one chosen last.
+//! - Choosing the program that was loaded last loads nothing, so that a
+//!   host which sends every value again (restoring a project, starting a
+//!   render) does not undo what a person changed since; the same goes for
+//!   the program the parameter reported when a state was restored. Choosing
+//!   another loads it, and the edits made since are lost, as with any
+//!   host's program change; to get a preset back after editing it, choose
+//!   another and then it. The parameter reports the preset whose values
+//!   the plugin holds, or, if it holds none, the one chosen last, which is
+//!   what a host sends back.
 //!
 //! # Telling the host what changed
 //!
@@ -412,8 +417,17 @@ pub(crate) struct Controls {
     /// main thread has told the host (`kLatencyChanged`).
     latency_untold: AtomicBool,
     /// The preset the host selected last, by index; what the program
-    /// parameter reports when the values match no preset.
+    /// parameter reports when the values match no preset. Written by
+    /// `setParamNormalized`, which runs before the block that carries the
+    /// same choice.
     program: AtomicUsize,
+    /// The preset the plugin last loaded, or took to be loaded (what the
+    /// program parameter reported when a state was restored), by index. A
+    /// choice of this one again loads nothing, so that a host sending every
+    /// value again does not undo a person's edits. It is not `program`,
+    /// which `setParamNormalized` has already set by the time the choice
+    /// reaches `process`.
+    applied: AtomicUsize,
     /// Set when a preset was loaded, by either thread, until the main
     /// thread has told the host to read every value again
     /// (`kParamValuesChanged`).
@@ -578,6 +592,7 @@ impl<P: Plugin> Component<P> {
             labels_told: AtomicU64::new(shared.labels_version()),
             latency_untold: AtomicBool::new(false),
             program: AtomicUsize::new(0),
+            applied: AtomicUsize::new(0),
             values_untold: AtomicBool::new(false),
             params: shared,
             ids,
@@ -756,6 +771,7 @@ impl<P: Plugin> Component<P> {
     fn load_program(&self, index: usize) {
         if apply_preset::<P>(&self.params, index).is_ok() {
             self.controls.program.store(index, Ordering::Relaxed);
+            self.controls.applied.store(index, Ordering::Relaxed);
             self.controls.show_current_values();
             self.controls.values_untold.store(true, Ordering::Release);
         }
@@ -767,6 +783,15 @@ impl<P: Plugin> Component<P> {
     fn program_now(&self) -> usize {
         current_preset::<P>(&self.params)
             .unwrap_or_else(|| self.controls.program.load(Ordering::Relaxed))
+    }
+
+    /// Whether choosing preset `index` loads it: unless it is the one
+    /// loaded last, or the one the parameter reported when a state was
+    /// restored, since a host that sends every value again (to restore a
+    /// project, to start a render) sends the program parameter too, and
+    /// loading it would undo what a person changed since.
+    fn program_loads(&self, index: usize) -> bool {
+        self.controls.applied.load(Ordering::Relaxed) != index
     }
 
     /// Before a block, and in a call with no audio: loads the preset the
@@ -811,7 +836,9 @@ impl<P: Plugin> Component<P> {
         }
         if let Some(index) = chosen {
             self.controls.program.store(index, Ordering::Relaxed);
-            self.load_program(index);
+            if self.program_loads(index) {
+                self.load_program(index);
+            }
         }
     }
 
@@ -1551,6 +1578,12 @@ impl<P: Plugin> vst::IComponentTrait for Component<P> {
             // events.
             match load_state::<P>(&self.params, text) {
                 Ok(_) => {
+                    // What the program parameter reports now is what a host
+                    // sends back when it restores its values: not a choice
+                    // to load.
+                    self.controls
+                        .applied
+                        .store(self.program_now(), Ordering::Relaxed);
                     self.show_current_values();
                     // A plugin may rename parameters as it loads.
                     self.tell_host();
@@ -2055,7 +2088,7 @@ impl<P: Plugin> vst::IEditControllerTrait for Component<P> {
                 // the host's point, and loads the preset there; while they
                 // do not, it is loaded at once, and the host is told to read
                 // every value again.
-                if !self.controls.running.load(Ordering::Relaxed) {
+                if !self.controls.running.load(Ordering::Relaxed) && self.program_loads(index) {
                     self.load_program(index);
                     self.tell_host();
                 }
