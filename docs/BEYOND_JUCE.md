@@ -320,9 +320,9 @@ mode) saves the name of its option and not its index, so options can be
 reordered, added or removed without changing what an old session means; a
 session saved with an index still loads.
 
-A host's value that is not a finite number is dropped where it enters the
-CLAP and VST 3 wrappers (as the AU and LV2 wrappers do), so a plugin never
-has to defend itself against a NaN the host sent.
+A host's NaN is dropped where it enters the CLAP and VST 3 wrappers (as the
+AU and LV2 wrappers do), so a plugin never has to defend itself against a
+NaN the host sent; an infinite position acts as the range's nearer end.
 
 **Check it.** `state_from_another_version_loads_as_far_as_it_can` and
 `params_are_shareable_across_threads` in the parameters crate;
@@ -330,7 +330,7 @@ has to defend itself against a NaN the host sent.
 `state_saved_with_an_index_before_names_were_saved_still_loads` and
 `an_option_that_is_gone_leaves_the_choice_as_it_was_and_is_reported` in
 [`set.rs`](../crates/manguebyte-params/src/set.rs); and
-`a_value_that_is_not_a_finite_number_never_reaches_the_plugin` in both
+`a_value_that_is_not_a_number_never_reaches_the_plugin` in both
 [`extensions.rs`](../crates/manguebyte-clap/tests/extensions.rs) (CLAP) and
 [`abi.rs`](../crates/manguebyte-vst3/tests/abi.rs) (VST 3).
 

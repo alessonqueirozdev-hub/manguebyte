@@ -10,8 +10,11 @@ use std::path::Path;
 
 use manguebyte_fuzz::seeds;
 
+/// What a fuzz target does with one input.
+type Run = fn(&[u8]);
+
 /// Every target by name, as `fuzz_targets/<name>.rs` calls it.
-const TARGETS: &[(&str, fn(&[u8]))] = &[
+const TARGETS: &[(&str, Run)] = &[
     ("wav", manguebyte_fuzz::wav),
     ("aiff", manguebyte_fuzz::aiff),
     ("flac", manguebyte_fuzz::flac),
@@ -30,7 +33,7 @@ const TARGETS: &[(&str, fn(&[u8]))] = &[
     ("lv2_turtle", manguebyte_fuzz::lv2_turtle),
 ];
 
-fn target(name: &str) -> fn(&[u8]) {
+fn target(name: &str) -> Run {
     TARGETS
         .iter()
         .find(|(known, _)| *known == name)

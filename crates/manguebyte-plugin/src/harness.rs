@@ -413,9 +413,10 @@ impl<P: Plugin> Harness<P> {
 
     /// Schedules a parameter to take `value`, in its own unit, at `frame`.
     ///
-    /// A value that is not a finite number (a NaN or an infinity) is
-    /// dropped, as the CLAP, VST 3, AU and LV2 wrappers drop it from a host:
-    /// the plugin never sees it, and the parameter keeps what it had.
+    /// A NaN is dropped, as the CLAP and VST 3 wrappers drop it from a host:
+    /// the plugin never sees it, and the parameter keeps what it had. An
+    /// infinity is not dropped: it is a value beyond the range, which the
+    /// parameter stores as the range's nearer end.
     ///
     /// # Panics
     ///
@@ -431,7 +432,7 @@ impl<P: Plugin> Harness<P> {
                 )
             })
             .param_id();
-        if !value.is_finite() {
+        if value.is_nan() {
             return;
         }
         self.schedule(frame, EventKind::ParamValue { param, value });
@@ -715,11 +716,9 @@ mod tests {
     }
 
     #[test]
-    fn automation_that_is_not_a_finite_number_never_reaches_the_plugin() {
+    fn automation_that_is_not_a_number_never_reaches_the_plugin() {
         let mut harness = Harness::<Level>::new(48_000.0, 64);
         harness.automate(10, "level", f64::NAN);
-        harness.automate(20, "level", f64::INFINITY);
-        harness.automate(30, "level", f64::NEG_INFINITY);
         harness.automate(40, "level", 0.5);
 
         let output = harness.process(&ones(2, 60));

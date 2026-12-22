@@ -371,7 +371,12 @@ fn main() {
     }
 
     let Some(path) = baseline else { return };
-    let text = std::fs::read_to_string(&path).expect("the --baseline file can be read");
+    // Until a baseline has been committed there is nothing to compare with:
+    // say so, and let the artifact carry the first numbers.
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        println!("\nno baseline at {path}: nothing to compare with yet");
+        return;
+    };
     let baseline = read_costs(&text);
     let mut failed = false;
     println!("\nagainst {path}, tolerance {tolerance}x:");
