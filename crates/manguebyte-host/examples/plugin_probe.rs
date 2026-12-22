@@ -807,11 +807,21 @@ mod x11 {
     }
 
     impl Ed<'_> {
-        fn open(&mut self, parent: u32) -> Result<EditorSize, String> {
+        /// `Ok(None)` for a plugin that turns out to have no editor: VST 3's
+        /// `has_editor` only says that there is a controller.
+        fn open(&mut self, parent: u32) -> Result<Option<EditorSize>, String> {
+            use manguebyte_host::vst3::Vst3Error;
             let parent = ParentWindow::x11(u64::from(parent)).expect("not zero");
             match self {
-                Ed::Clap(p) => p.open_editor(parent, Some(1.0)).map_err(|e| e.to_string()),
-                Ed::Vst3(p) => p.open_editor(parent, Some(1.0)).map_err(|e| e.to_string()),
+                Ed::Clap(p) => p
+                    .open_editor(parent, Some(1.0))
+                    .map(Some)
+                    .map_err(|e| e.to_string()),
+                Ed::Vst3(p) => match p.open_editor(parent, Some(1.0)) {
+                    Ok(size) => Ok(Some(size)),
+                    Err(Vst3Error::NoView | Vst3Error::NoController) => Ok(None),
+                    Err(error) => Err(error.to_string()),
+                },
             }
         }
         fn close(&mut self) {
@@ -968,7 +978,12 @@ mod x11 {
                 .expect("the server answers");
             let opened = Instant::now();
             let size = match editor.open(id) {
-                Ok(size) => size,
+                Ok(Some(size)) => size,
+                Ok(None) => {
+                    log.info("editor: the plugin makes no view");
+                    conn.destroy_window(id).expect("request");
+                    break;
+                }
                 Err(error) => {
                     log.fail(format!("editor: cannot be opened (round {round}): {error}"));
                     break;
