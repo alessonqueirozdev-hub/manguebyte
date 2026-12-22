@@ -4125,6 +4125,53 @@ fn a_host_that_sends_back_what_the_controller_reports_changes_nothing_after_a_st
 }
 
 #[test]
+fn a_preset_restored_and_then_edited_is_not_reloaded_when_the_host_sends_its_program_back() {
+    // A project saved with the third preset chosen, untouched...
+    let saved = {
+        let (_guard, host, _handler) = bank_host();
+        unsafe { assert_eq!(host.controller.setParamNormalized(PROGRAM, 1.0), kResultOk) };
+        host.save().unwrap()
+    };
+
+    // ...is reopened in a new instance: the values are the preset's, and the
+    // parameter says so...
+    let (_guard, host, _handler) = bank_host();
+    let params = bank_params();
+    assert_eq!(host.load(&saved), kResultOk);
+    assert_eq!(params.cutoff.value(), 200.0);
+    unsafe { assert_eq!(host.controller.getParamNormalized(PROGRAM), 1.0) };
+
+    // ...and a person turns the cutoff. No preset matches now; the
+    // parameter reports the one the state was restored as.
+    params.cutoff.set(333.0);
+    let reported = unsafe { host.controller.getParamNormalized(PROGRAM) };
+    assert_eq!(reported, 1.0, "not the instance's first program");
+
+    // The host sends what it was told, with the blocks stopped...
+    unsafe {
+        assert_eq!(
+            host.controller.setParamNormalized(PROGRAM, reported),
+            kResultOk
+        )
+    };
+    assert_eq!(params.cutoff.value(), 333.0, "the edit was undone");
+
+    // ...and in a block.
+    host.activate(48_000.0, 64);
+    let processed = host.process(
+        &mut stereo(0.0, 64),
+        64,
+        None,
+        vec![(PROGRAM, vec![(0, reported)])],
+        vec![],
+        None,
+    );
+    assert_eq!(processed.heap_calls, 0);
+    assert_eq!(params.cutoff.value(), 333.0, "the edit was undone");
+    assert_eq!(params.mix.value(), 0.9);
+}
+
+#[test]
 fn a_list_of_one_still_has_two_steps_and_selects_it() {
     use vst::ParameterInfo_::ParameterFlags_ as flags;
     let host = Host::new::<Single>(plugin_factory::<Single>());

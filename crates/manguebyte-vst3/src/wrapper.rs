@@ -1624,9 +1624,16 @@ impl<P: Plugin> vst::IComponentTrait for Component<P> {
                     // What the program parameter reports now is what a host
                     // sends back when it restores its values: not a choice
                     // to load.
-                    self.controls
-                        .applied
-                        .store(self.program_now(), Ordering::Relaxed);
+                    //
+                    // It is also what the parameter reports from here on if
+                    // the person edits the values (no preset matches then,
+                    // and it reports `program`), so `program` takes it too:
+                    // otherwise a state that equals preset 2 leaves
+                    // `program` at 0, the edit makes the parameter report 0,
+                    // and the host sending that back would load preset 0.
+                    let reported = self.program_now();
+                    self.controls.program.store(reported, Ordering::Relaxed);
+                    self.controls.applied.store(reported, Ordering::Relaxed);
                     self.show_current_values();
                     // A plugin may rename parameters as it loads.
                     self.tell_host();
