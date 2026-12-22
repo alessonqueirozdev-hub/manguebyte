@@ -17,6 +17,14 @@
 //!   as MIDI 2.0 packets if the host takes them, else as MPE, else as MIDI
 //!   1.0.
 //!
+//! - **Note ends.** A plugin that says when a note's voice has ended
+//!   (`Plugin::NOTE_ENDS`) sends `CLAP_EVENT_NOTE_END`, which `events.h`
+//!   matches to the note the host started on the plugin's note *input*
+//!   port. It goes out as CLAP's own event in whatever dialect the host
+//!   takes, and a plugin that has only this does not declare an output
+//!   note port, so it sends nothing else: what it writes besides note ends
+//!   is dropped.
+//!
 //! An event later than the block is sent on its last frame. An event the
 //! host's list refuses is dropped: notes cannot wait for the next block
 //! the way parameter values do.
@@ -57,12 +65,16 @@ pub(crate) struct NoteSender {
     up: UmpTranslator,
     /// For a host that does not take CLAP's notes.
     translator: Option<OutputTranslator>,
+    /// Whether the plugin has an output note port (`Plugin::NOTE_OUTPUT`).
+    /// If not, the buffer is there only for the ends of notes.
+    notes_out: bool,
 }
 
 impl NoteSender {
     /// A sender for a plugin that sends with room for `capacity` events a
-    /// block, or none. Allocates.
-    pub(crate) fn new(capacity: usize) -> Self {
+    /// block, or none; `notes_out` is whether it has an output note port,
+    /// and if not it sends only the ends of notes. Allocates.
+    pub(crate) fn new(capacity: usize, notes_out: bool) -> Self {
         let mut sender = Self {
             output: if capacity > 0 {
                 OutputBuffer::with_capacity(capacity)
@@ -74,6 +86,7 @@ impl NoteSender {
             raise: NoteInput::new(Mpe::Off),
             up: UmpTranslator::new(),
             translator: None,
+            notes_out,
         };
         sender.set_dialects(ASSUMED_DIALECTS);
         sender
@@ -126,10 +139,22 @@ impl NoteSender {
             raise,
             up,
             translator,
+            notes_out,
         } = self;
         let takes = |dialect: u32| *dialects & dialect != 0;
         for event in output.iter() {
             let time = event.offset.min(last);
+            if let OutputKind::NoteEnd { note } = event.kind {
+                // The note as the host gave it, not one the plugin sent:
+                // nothing to forget. CLAP's event, whatever the dialects
+                // of the output port, which may not exist.
+                // SAFETY: `list` is valid for this call, per our contract.
+                unsafe { push_note(list, time, CLAP_EVENT_NOTE_END, note, 0.0) };
+                continue;
+            }
+            if !*notes_out {
+                continue;
+            }
             // SAFETY: `list` is valid for this call, per our contract.
             let send_packet = |packet: Packet| unsafe { push_packet(list, time, packet) };
             if let Some(translator) = translator.as_mut() {
@@ -152,12 +177,8 @@ impl NoteSender {
                         push_note(list, time, CLAP_EVENT_NOTE_OFF, note, f64::from(velocity))
                     };
                 }
-                OutputKind::NoteEnd { note } => {
-                    // The note as the host gave it, not one the plugin
-                    // sent: nothing to forget.
-                    // SAFETY: as above.
-                    unsafe { push_note(list, time, CLAP_EVENT_NOTE_END, note, 0.0) };
-                }
+                // Sent above.
+                OutputKind::NoteEnd { .. } => {}
                 OutputKind::NoteChoke { note } => {
                     let note = ids.end(note);
                     // SAFETY: as above.

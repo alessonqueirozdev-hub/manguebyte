@@ -887,10 +887,13 @@ pub trait Plugin: Send + 'static {
     /// per-note modulation of a CLAP host, needs to know when to let it go,
     /// and a note-off does not say: the sound goes on through the release.
     /// CLAP has an event for it (`note_end`) and the wrapper sends it, on
-    /// the frame the plugin gives, whether or not the plugin has note output;
-    /// the other formats know a note by its note-off alone and send nothing
-    /// (ADR 0035). `manguebyte_dsp::Synth::drain_ended` hands a polyphonic
-    /// instrument the notes whose voices ended in a block. In the
+    /// the frame the plugin gives, as the note it started on the plugin's
+    /// input port: no output note port is declared for it, so a plugin
+    /// with only this sends nothing else, and whatever else it writes is
+    /// dropped. The other formats know a note by its note-off alone and send
+    /// nothing (ADR 0035). `manguebyte_dsp::Synth::drain_ended` hands a
+    /// polyphonic instrument the notes whose voices ended in a block,
+    /// whether they ran out, were taken over or stopped at once. In the
     /// [`Harness`], [`take_output`](Harness::take_output) includes them.
     const NOTE_ENDS: bool = false;
 
@@ -958,8 +961,10 @@ pub trait Plugin: Send + 'static {
     /// wrappers ask again after every block, on the audio thread, so this
     /// must be cheap and real-time safe, and tell the host when the answer
     /// moved, in the way each format has: CLAP asks the host to restart
-    /// the plugin, which it may do only then, since the latency is read
-    /// when a plugin is activated; VST 3 restarts the component with
+    /// the plugin, which it may do only then, since the latency may change
+    /// only while a plugin is activated: `latency.get` keeps the old value
+    /// until the next `activate`, which reads the new one and calls the
+    /// host's `latency.changed`; VST 3 restarts the component with
     /// `kLatencyChanged`; an Audio Unit notifies the listeners of
     /// `kAudioUnitProperty_Latency`; LV2 writes it to its latency port
     /// after every block (ADR 0033).

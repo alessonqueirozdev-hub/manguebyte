@@ -281,6 +281,9 @@ struct Slot<V> {
     /// Value of the synth's clock when the note started. Lower is older.
     started: u64,
     share: Share,
+    /// The voice was stopped at once (a choke, the budget) while its note
+    /// sounded, and the note is not yet in the synth's list of ended ones.
+    unreported: bool,
 }
 
 impl<V> Slot<V> {
@@ -290,11 +293,13 @@ impl<V> Slot<V> {
         self.stage != Stage::Idle && !self.share.wanted && self.share.depth >= fade
     }
 
-    /// Stops the voice at once and frees it.
+    /// Stops the voice at once and frees it. A note that was sounding ends
+    /// there, which `Synth::reclaim_finished` reports.
     fn stop<S: Sample>(&mut self)
     where
         V: Voice<S>,
     {
+        self.unreported |= self.stage != Stage::Idle;
         self.voice.choke();
         self.stage = Stage::Idle;
         self.share = WHOLE;
@@ -512,11 +517,17 @@ pub struct Synth<V, S: Sample = f32> {
     thinned: bool,
     /// Whether notes started or ended since the budget was shared out.
     changed: bool,
-    /// The notes whose voices finished sounding, or were taken over, and
-    /// have not been taken with [`drain_ended`](Self::drain_ended). Has
-    /// room for two for every voice; one that does not fit is dropped.
+    /// The notes whose voices finished sounding, were taken over or stopped,
+    /// or never got a voice, and have not been taken with
+    /// [`drain_ended`](Self::drain_ended). Has room for two for every
+    /// voice and [`ENDED_HEADROOM`] more; one that does not fit is dropped.
     ended: Vec<NoteRef>,
 }
+
+/// Room for ended notes beyond two for every voice: a block's notes that
+/// got no voice (a key the tuning leaves unmapped), or ended in a block of
+/// many events. A block with more of them than this loses the rest.
+const ENDED_HEADROOM: usize = 256;
 
 impl<S: Sample, V: Voice<S>> Synth<V, S> {
     /// Creates a synth from a set of voices. Its polyphony is their number.
@@ -529,11 +540,12 @@ impl<S: Sample, V: Voice<S>> Synth<V, S> {
                 stage: Stage::Idle,
                 started: 0,
                 share: WHOLE,
+                unreported: false,
             })
             .collect();
         Self {
             voice_limit: slots.len(),
-            ended: Vec::with_capacity(slots.len() * 2),
+            ended: Vec::with_capacity(slots.len() * 2 + ENDED_HEADROOM),
             order: Vec::with_capacity(slots.len()),
             slots,
             clock: 0,
@@ -879,10 +891,16 @@ impl<S: Sample, V: Voice<S>> Synth<V, S> {
     /// A note on a key the tuning leaves unmapped is ignored.
     pub fn note_on_accented(&mut self, note: NoteRef, velocity: f32, accent: bool) {
         if !self.tuning.is_mapped(note.key) {
+            // The host started a voice of its own for the note, and hears
+            // of its end from here.
+            self.note_over(note);
             return;
         }
         let velocity = velocity_in_range(velocity);
         self.reclaim_finished();
+        // A note struck again, whose first voice ran out in this very
+        // block, is sounding: it is not over, and must not be told as.
+        self.ended.retain(|ended| *ended != note);
         self.clock += 1;
         self.changed = true;
 
@@ -916,6 +934,8 @@ impl<S: Sample, V: Voice<S>> Synth<V, S> {
             .position(|slot| slot.stage != Stage::Idle && slot.note == note);
         let index = same_note.or_else(|| self.pick_voice());
         let Some(index) = index else {
+            // No voice for it, as for a key the tuning does not map.
+            self.note_over(note);
             return;
         };
 
@@ -1158,7 +1178,8 @@ impl<S: Sample, V: Voice<S>> Synth<V, S> {
             .filter(move |slot| slot.stage != Stage::Idle && wanted(slot))
     }
 
-    /// Marks voices whose sound has ended as free.
+    /// Marks voices whose sound has ended as free, and records the notes
+    /// of those that ended or were stopped at once.
     fn reclaim_finished(&mut self) {
         for slot in &mut self.slots {
             if slot.stage == Stage::Released && !slot.voice.is_active() {
@@ -1167,6 +1188,9 @@ impl<S: Sample, V: Voice<S>> Synth<V, S> {
                 if self.ended.len() < self.ended.capacity() {
                     self.ended.push(slot.note);
                 }
+            }
+            if core::mem::take(&mut slot.unreported) && self.ended.len() < self.ended.capacity() {
+                self.ended.push(slot.note);
             }
         }
     }
@@ -1180,15 +1204,21 @@ impl<S: Sample, V: Voice<S>> Synth<V, S> {
 
     /// Takes the notes whose voices have finished sounding since this was
     /// last called, oldest first: a voice whose release ran out, one taken
-    /// over by a new note, one a legato note slurred away from. A plugin
-    /// that tells its host, as CLAP's `note_end` does, calls this after each
+    /// over by a new note, one a legato note slurred away from, one stopped
+    /// at once (a choke, all sound off, a budget that could not afford it),
+    /// and a note that never got a voice (a key the tuning leaves
+    /// unmapped). A plugin that tells its host, as CLAP's `note_end` does, calls this after each
     /// block and says one for each. Real-time safe: the room is set aside
     /// when the synth is made, two notes for every voice, and a note that
     /// does not fit is dropped.
     ///
     /// The frame is not known: a voice's sound runs out somewhere inside a
     /// block, and this says only that it has by the block's end. A note
-    /// struck again on its own key, which restarts its voice, is not ended.
+    /// struck again on its own key, which restarts its voice, is not ended,
+    /// and nor is one whose first voice ran out and which was struck again
+    /// (with the same identifier, if it has one) before this was called:
+    /// it is sounding. [`reset`](Processor::reset) forgets the notes not yet
+    /// told, since a host that resets the plugin has let go of its notes.
     ///
     /// ```
     /// use manguebyte_core::AudioBuffer;
@@ -1310,6 +1340,7 @@ impl<S: Sample, V: Voice<S>> Processor<S> for Synth<V, S> {
         self.ended.clear();
         for slot in &mut self.slots {
             slot.stop();
+            slot.unreported = false;
             slot.note = NoteRef::new(0, 0);
             slot.started = 0;
         }
@@ -1321,6 +1352,7 @@ mod tests {
     use super::*;
     use crate::Transport;
     use crate::event::EventBuffer;
+    use crate::tuning::{KeyboardMapping, ScalaScale, Scale, TuningSettings};
 
     const CUTOFF: ParamId = ParamId::from_name("cutoff");
 
@@ -1824,6 +1856,173 @@ mod tests {
             synth.drain_ended().collect::<Vec<_>>(),
             [NoteRef::new(0, 60)]
         );
+    }
+
+    fn with_id(key: u8, id: u32) -> NoteRef {
+        NoteRef::with_id(0, key, id)
+    }
+
+    /// The key of the one voice that is sounding.
+    fn sounding_key(synth: &mut Synth<Probe>) -> f32 {
+        let mut voices = synth.voices_mut().filter(|voice| voice.is_active());
+        let key = voices.next().expect("one voice sounds").key;
+        assert!(voices.next().is_none(), "more than one voice sounds");
+        key
+    }
+
+    /// Runs one block like [`run`], inside a budget of `cost` units.
+    fn run_budgeted(
+        synth: &mut Synth<Probe>,
+        frames: usize,
+        events: &[(u32, EventKind)],
+        cost: f64,
+    ) {
+        let mut buffer_events = EventBuffer::with_capacity(32);
+        for &(offset, kind) in events {
+            buffer_events.push(Event { offset, kind }).unwrap();
+        }
+        let mut buffer = AudioBuffer::<f32>::new(1, frames);
+        synth.process_budgeted(
+            &mut buffer,
+            &ProcessContext::new(&buffer_events, &Transport::STOPPED),
+            &mut Allowance::new(cost),
+        );
+    }
+
+    #[test]
+    fn a_note_struck_again_after_its_voice_ran_out_in_the_block_is_not_ended() {
+        // The two-frame release of the first note has run out by frame 3,
+        // where the same note is struck again: it is sounding, and the host
+        // must not be told it ended.
+        let mut synth = synth(2);
+        run(&mut synth, 4, &[(0, on(60))]);
+        run(&mut synth, 4, &[(0, off(60)), (3, on(60))]);
+        assert_eq!(synth.drain_ended().count(), 0);
+        assert_eq!(sounding_key(&mut synth), 60.0);
+        // And it ends when it does.
+        run(&mut synth, 4, &[(0, off(60))]);
+        run(&mut synth, 4, &[]);
+        assert_eq!(
+            synth.drain_ended().collect::<Vec<_>>(),
+            [NoteRef::new(0, 60)]
+        );
+    }
+
+    #[test]
+    fn a_note_struck_again_with_another_identifier_ends_the_first() {
+        let mut synth = synth(2);
+        let first = |id| EventKind::NoteOn {
+            note: with_id(60, id),
+            velocity: 1.0,
+        };
+        run(&mut synth, 4, &[(0, first(3))]);
+        // The release is over by frame 3, where the key is struck again as
+        // another note: the host's note 3 is over, and 7 is not.
+        run(&mut synth, 4, &[(0, off(60)), (3, first(7))]);
+        assert_eq!(synth.drain_ended().collect::<Vec<_>>(), [with_id(60, 3)]);
+    }
+
+    #[test]
+    fn a_choked_note_is_ended() {
+        let mut synth = synth(2);
+        run(&mut synth, 4, &[(0, on(60)), (0, on(64))]);
+        let choke = EventKind::NoteChoke {
+            note: NoteRef::new(0, 60),
+        };
+        run(&mut synth, 4, &[(0, choke)]);
+        assert_eq!(
+            synth.drain_ended().collect::<Vec<_>>(),
+            [NoteRef::new(0, 60)]
+        );
+        assert_eq!(sounding_key(&mut synth), 64.0);
+        run(&mut synth, 4, &[]);
+        assert_eq!(synth.drain_ended().count(), 0, "told once");
+    }
+
+    #[test]
+    fn all_sound_off_ends_every_note_on_the_channel() {
+        let mut synth = synth(3);
+        let elsewhere = EventKind::NoteOn {
+            note: NoteRef::new(5, 40),
+            velocity: 1.0,
+        };
+        run(&mut synth, 4, &[(0, on(60)), (0, on(64)), (0, elsewhere)]);
+        run(&mut synth, 4, &[(0, controller(120, 0))]);
+        let mut ended = synth.drain_ended().collect::<Vec<_>>();
+        ended.sort_by_key(|note| note.key);
+        assert_eq!(ended, [NoteRef::new(0, 60), NoteRef::new(0, 64)]);
+        assert_eq!(sounding_key(&mut synth), 40.0);
+    }
+
+    #[test]
+    fn a_note_the_budget_has_no_room_for_is_ended() {
+        let mut synth = synth(2);
+        // Room for one voice a frame, two notes at once: one gets none.
+        run_budgeted(&mut synth, 16, &[(0, on(60)), (0, on(64))], 1.0);
+        let ended = synth.drain_ended().collect::<Vec<_>>();
+        assert_eq!(ended.len(), 1);
+        assert_ne!(
+            f32::from(ended[0].key),
+            sounding_key(&mut synth),
+            "the note that sounds was told as ended"
+        );
+    }
+
+    #[test]
+    fn a_note_the_budget_stops_later_is_ended() {
+        let mut synth = Synth::<Probe>::with_voices(2, Probe::default);
+        synth.prepare(&ProcessSpec {
+            sample_rate: 48_000.0,
+            max_block_size: 2_048,
+            num_channels: 1,
+        });
+        run_budgeted(&mut synth, 16, &[(0, on(60)), (0, on(64))], 2.0);
+        assert_eq!(synth.drain_ended().count(), 0, "both fit");
+        // The budget shrinks to one voice: one fades out over the block
+        // (the fade is shorter than it) and is stopped.
+        run_budgeted(&mut synth, 1_024, &[], 1.0);
+        let ended = synth.drain_ended().collect::<Vec<_>>();
+        assert_eq!(ended.len(), 1);
+        assert_ne!(f32::from(ended[0].key), sounding_key(&mut synth));
+        run_budgeted(&mut synth, 1_024, &[], 1.0);
+        assert_eq!(synth.drain_ended().count(), 0, "told once");
+    }
+
+    #[test]
+    fn a_note_on_a_key_the_tuning_leaves_unmapped_is_ended() {
+        let scale = ScalaScale::parse("diatonic\n7\n9/8\n5/4\n4/3\n3/2\n5/3\n15/8\n2/1\n").unwrap();
+        let mapping = KeyboardMapping::parse(
+            "12\n0\n127\n60\n69\n440\n7\n0\nx\n1\nx\n2\n3\nx\n4\nx\n5\nx\n6\n",
+        )
+        .unwrap();
+        let white = TuningSettings {
+            scale: Scale::Scala {
+                scale,
+                mapping: Some(mapping),
+            },
+            ..TuningSettings::default()
+        }
+        .build()
+        .unwrap();
+        let mut synth = synth(2);
+        synth.set_tuning(&white);
+        // C4 sounds; C#4 is unmapped, never gets a voice, and is over at
+        // once, since the host has made a voice of its own for it.
+        run(&mut synth, 4, &[(0, on(60)), (0, on(61))]);
+        assert_eq!(
+            synth.drain_ended().collect::<Vec<_>>(),
+            [NoteRef::new(0, 61)]
+        );
+        assert_eq!(sounding_key(&mut synth), 60.0);
+
+        // A burst of them fits the room set aside, and no more is made.
+        let room = synth.ended.capacity();
+        assert!(room >= 2 * 2 + ENDED_HEADROOM);
+        for id in 0..room as u32 + 50 {
+            synth.note_on(with_id(61, id), 1.0);
+        }
+        assert_eq!(synth.ended.capacity(), room, "the list grew");
+        assert_eq!(synth.drain_ended().count(), room);
     }
 
     #[test]

@@ -48,7 +48,14 @@ name.
 - VST 3: `IUnitInfo` with the root unit and one program list, and a
   program-change parameter (`kIsProgramChange`) whose normalized value
   picks the preset. A point for it in `process` is applied before the
-  block's other changes.
+  block's other changes. Choosing the preset loaded last again loads
+  nothing, as does the choice a host sends back after a state was restored
+  (the program the parameter reported then): a host that sends every value
+  again, to restore a project or start a render, would otherwise undo what
+  a person edited since. The last loaded is kept apart from the last
+  chosen, which `setParamNormalized` writes before the block that carries
+  the choice. To get a preset back after editing it, choose another and
+  then it.
 - Audio Units: `kAudioUnitProperty_FactoryPresets`, and
   `kAudioUnitProperty_PresentPreset` applies a factory preset.
 - LV2: `pset:Preset` resources in a presets file of the bundle, a value for

@@ -27,22 +27,43 @@ writes `OutputKind::NoteEnd { note }`, the note as the host gave it
 `Plugin::NOTE_ENDS`; `NOTE_OUTPUT` is not needed. Where `NOTE_ENDS` is
 false the buffer has no room and the call is dropped, as for any output.
 
-**2. `Synth::drain_ended` says which notes ended.** The synth records a
-note when its voice's release has run out, when another note takes the voice
-over, and when a legato note slurs away from it. The queue has room for two
-notes per voice, set aside when the synth is made; one that does not fit is
-dropped, so the audio thread never allocates. A note struck again on its own
-key restarts its voice and is not ended. `reset` clears the queue. The
-frame is not known: a voice runs out somewhere inside a block, so the
-plugin sends the note on the block's last frame.
+**2. `Synth::drain_ended` says which notes ended.** The host's voice for a
+note lives until the plugin says it ended, so every way a note stops
+sounding, or never starts, is told:
 
-**3. Only CLAP sends it.** The CLAP wrapper pushes `CLAP_EVENT_NOTE_END`
-with the note's id, channel and key, and declares an output note port when
-`NOTE_ENDS` is set (the event travels on a note port). The VST 3 and the
-MIDI translators ignore `NoteEnd`: nothing in MIDI 1.0, MIDI 2.0 or VST 3's
-event set says a voice finished. AU, LV2 and the standalone runner have no
-note output for it to ride on and send nothing. The harness keeps it in
-`take_output`, so a plugin's endings are tested without a host.
+- its release ran out;
+- another note took the voice over, or a legato note slurred away from it;
+- the voice was stopped at once: a `NoteChoke`, controller 120 (all sound
+  off), or the budget (a voice it could not afford, new or old);
+- the note never got a voice: a key the tuning leaves unmapped.
+
+A note whose voice ran out and which was struck again (same channel, key
+and identifier) before the list was drained is sounding, and is taken out
+of it: telling the host it ended would end the new voice. With another
+identifier it is another note, and the first is told. `reset` only clears
+the list: a host that resets the plugin has let go of its notes.
+
+The list has room for two notes per voice and 256 more, set aside when the
+synth is made; one that does not fit is dropped, so the audio thread never
+allocates. Two per voice covers the voices that end in a block; the 256
+cover notes that got no voice, which a block can have as many of as it has
+events. The frame is not known: a voice runs out somewhere inside a block,
+so the plugin sends the note on the block's last frame.
+
+**3. Only CLAP sends it, and on no output port.** `events.h` says a note
+end carries "port, channel, key and note_id" of the note the host started,
+so it is matched to the plugin's note *input* port. The CLAP wrapper pushes
+`CLAP_EVENT_NOTE_END` with the note's id, channel and key and declares an
+output note port only for `NOTE_OUTPUT`: a port for `NOTE_ENDS` alone would
+show the host a note output the plugin does not have. A plugin with only
+`NOTE_ENDS` has room in its output buffer for the ends, and whatever else
+it writes there is dropped. The end is CLAP's own event whatever dialects a
+plugin's output port takes: the translators for MIDI and MPE hosts ignore
+`NoteEnd`, since nothing in MIDI 1.0, MIDI 2.0 or VST 3's event set says a
+voice finished, and the wrapper sends it before them. AU, LV2 and the
+standalone runner have no note output for it to ride on and send nothing.
+The harness keeps it in `take_output`, so a plugin's endings are tested
+without a host.
 
 **4. Mangue Pluck shows it.** It sets `NOTE_ENDS` and sends one end per
 drained note; `plugins/pluck/tests/note_end.rs` checks it.

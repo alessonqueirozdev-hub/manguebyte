@@ -4024,6 +4024,107 @@ fn a_program_chosen_in_a_block_with_no_audio_is_loaded_for_the_next() {
 }
 
 #[test]
+fn choosing_the_program_loaded_last_again_keeps_the_edits() {
+    let (_guard, host, handler) = bank_host();
+    let params = bank_params();
+    unsafe {
+        assert_eq!(host.controller.setParamNormalized(PROGRAM, 0.5), kResultOk);
+        assert_eq!(params.cutoff.value(), 800.0);
+
+        // A host that sends every value again sends this one too; it must
+        // not undo the edit made since.
+        params.cutoff.set(333.0);
+        handler.take();
+        assert_eq!(host.controller.setParamNormalized(PROGRAM, 0.5), kResultOk);
+        assert_eq!(params.cutoff.value(), 333.0, "the same program reloaded");
+        assert!(
+            handler.take().is_empty(),
+            "the host was told to read every value again"
+        );
+        assert_eq!(
+            host.controller.getParamNormalized(PROGRAM),
+            0.5,
+            "it goes on reporting the last chosen"
+        );
+
+        // Another program loads, and then the first one loads again.
+        assert_eq!(host.controller.setParamNormalized(PROGRAM, 0.0), kResultOk);
+        assert_eq!(params.cutoff.value(), 100.0);
+        assert_eq!(host.controller.setParamNormalized(PROGRAM, 0.5), kResultOk);
+        assert_eq!(params.cutoff.value(), 800.0);
+    }
+
+    // The same while blocks run: the point of the program parameter is
+    // applied only if it names another program than the one loaded last.
+    host.activate(48_000.0, 64);
+    params.cutoff.set(333.0);
+    for _ in 0..2 {
+        let processed = host.process(
+            &mut stereo(0.0, 64),
+            64,
+            None,
+            vec![(PROGRAM, vec![(0, 0.5)])],
+            vec![],
+            None,
+        );
+        assert_eq!(processed.heap_calls, 0);
+        assert_eq!(params.cutoff.value(), 333.0, "the same program reloaded");
+    }
+    host.process(
+        &mut stereo(0.0, 64),
+        64,
+        None,
+        vec![(PROGRAM, vec![(0, 1.0)])],
+        vec![],
+        None,
+    );
+    assert_eq!(params.cutoff.value(), 200.0, "another program loads");
+}
+
+#[test]
+fn a_host_that_sends_back_what_the_controller_reports_changes_nothing_after_a_state() {
+    // A state saved after editing the third preset...
+    let saved = {
+        let (_guard, host, _handler) = bank_host();
+        let params = bank_params();
+        unsafe { assert_eq!(host.controller.setParamNormalized(PROGRAM, 1.0), kResultOk) };
+        params.cutoff.set(333.0);
+        host.save().unwrap()
+    };
+
+    // ...restored in a new instance, as a host restores a project.
+    let (_guard, host, _handler) = bank_host();
+    let params = bank_params();
+    assert_eq!(host.load(&saved), kResultOk);
+    assert_eq!(params.cutoff.value(), 333.0);
+    assert_eq!(params.mix.value(), 0.9);
+    let reported = unsafe { host.controller.getParamNormalized(PROGRAM) };
+
+    // The host sends every value again, the program parameter among them,
+    // while blocks do not run and while they do.
+    unsafe {
+        assert_eq!(
+            host.controller.setParamNormalized(PROGRAM, reported),
+            kResultOk
+        )
+    };
+    assert_eq!(params.cutoff.value(), 333.0, "the edit was undone");
+    host.activate(48_000.0, 64);
+    let processed = host.process(
+        &mut stereo(0.0, 64),
+        64,
+        None,
+        vec![(PROGRAM, vec![(0, reported)])],
+        vec![],
+        None,
+    );
+    assert_eq!(processed.heap_calls, 0);
+    assert_eq!(params.cutoff.value(), 333.0, "the edit was undone");
+    assert_eq!(params.mix.value(), 0.9);
+    unsafe { assert_eq!(host.controller.getParamNormalized(PROGRAM), reported) };
+}
+
+#[test]
 fn a_list_of_one_still_has_two_steps_and_selects_it() {
     use vst::ParameterInfo_::ParameterFlags_ as flags;
     let host = Host::new::<Single>(plugin_factory::<Single>());
