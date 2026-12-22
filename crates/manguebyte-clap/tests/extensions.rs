@@ -41,6 +41,7 @@ use manguebyte_clap::clap_sys::factory::plugin_factory::{
     CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory,
 };
 use manguebyte_clap::clap_sys::host::clap_host;
+use manguebyte_clap::clap_sys::id::CLAP_INVALID_ID;
 use manguebyte_clap::clap_sys::plugin::clap_plugin;
 use manguebyte_clap::clap_sys::process::*;
 use manguebyte_clap::clap_sys::version::CLAP_VERSION;
@@ -52,7 +53,10 @@ use manguebyte_dsp::instruments::{OrganParams, OrganVoice};
 use manguebyte_dsp::{ProcessContext, ProcessSpec, Processor, Synth, Voice};
 use manguebyte_params::{FloatParam, FloatRange, Param, param_set};
 use manguebyte_plugin::output::OutputBuffer;
-use manguebyte_plugin::{AudioLayout, NoteName, Plugin, PluginInfo, PluginKind, VoiceInfo};
+use manguebyte_plugin::{
+    AudioLayout, AuxInput, AuxInputs, AuxOutputs, NoteName, Plugin, PluginInfo, PluginKind,
+    VoiceInfo,
+};
 
 // --- Watching the heap ---------------------------------------------------
 
@@ -1163,6 +1167,154 @@ fn switching_the_sidechain_off_picks_the_layout_without_it() {
         poly.extension::<clap_plugin_audio_ports_activation>(CLAP_EXT_AUDIO_PORTS_ACTIVATION)
             .is_none()
     );
+}
+
+// --- Auxiliary inputs -----------------------------------------------------------
+
+struct BlendParams {}
+param_set!(BlendParams {});
+
+/// Adds to its mono input `10 x` the first auxiliary input, and `100 x` the
+/// left and `1000 x` the right of the second, for each that it is given.
+struct Blend {
+    params: Arc<BlendParams>,
+}
+
+impl Plugin for Blend {
+    const INFO: PluginInfo = PluginInfo {
+        id: "org.manguebyte.test.blend",
+        name: "Blend",
+        vendor: "Manguebyte",
+        version: "0.1.0",
+        description: "Adds its auxiliary inputs",
+        kind: PluginKind::Effect,
+    };
+    const LAYOUT: AudioLayout = AudioLayout::MONO_EFFECT;
+    const AUX_INPUTS: &'static [AuxInput] =
+        &[AuxInput::new("Carrier", 1), AuxInput::stereo("Pair")];
+    type Params = BlendParams;
+
+    fn new() -> Self {
+        Self {
+            params: Arc::new(BlendParams {}),
+        }
+    }
+    fn params(&self) -> Arc<BlendParams> {
+        Arc::clone(&self.params)
+    }
+    fn prepare(&mut self, _: &ProcessSpec) {}
+    fn process(&mut self, _: &mut AudioBuffer<f32>, _: &ProcessContext<'_, f32>) {
+        unreachable!("the wrapper calls process_with_inputs");
+    }
+    fn process_with_inputs(
+        &mut self,
+        buffer: &mut AudioBuffer<f32>,
+        _: &ProcessContext<'_, f32>,
+        _: &mut OutputBuffer,
+        _: &mut AuxOutputs,
+        inputs: &AuxInputs,
+    ) {
+        let frames = buffer.num_frames();
+        for (index, weights) in [&[10.0][..], &[100.0, 1_000.0][..]].into_iter().enumerate() {
+            let Some(bus) = inputs.bus(index) else {
+                continue;
+            };
+            assert_eq!(bus.num_frames(), frames, "as long as the block");
+            assert_eq!(bus.num_channels(), weights.len());
+            for (channel, weight) in weights.iter().enumerate() {
+                for (out, &sample) in buffer.channel_mut(0).iter_mut().zip(bus.channel(channel)) {
+                    *out += sample * weight;
+                }
+            }
+        }
+    }
+}
+
+fn mono(value: f32, frames: usize) -> Samples {
+    Samples::F32(vec![vec![value; frames]])
+}
+
+#[test]
+fn auxiliary_inputs_are_ports_after_the_main_one() {
+    let _guard = one_at_a_time();
+    let host = Host::new::<Blend>();
+    assert_eq!(host.port_count(true), 3, "main, then each auxiliary input");
+    assert_eq!(host.port_count(false), 1);
+
+    let main = host.port(0, true).unwrap();
+    assert_eq!(name(&main.name), "Main");
+    assert_ne!(main.flags & CLAP_AUDIO_PORT_IS_MAIN, 0);
+    let carrier = host.port(1, true).unwrap();
+    assert_eq!(name(&carrier.name), "Carrier");
+    assert_eq!(carrier.channel_count, 1);
+    assert_eq!(carrier.flags & CLAP_AUDIO_PORT_IS_MAIN, 0);
+    assert_eq!(carrier.in_place_pair, CLAP_INVALID_ID);
+    let pair = host.port(2, true).unwrap();
+    assert_eq!(name(&pair.name), "Pair");
+    assert_eq!(pair.channel_count, 2);
+    assert!(host.port(3, true).is_none());
+}
+
+#[test]
+fn an_input_port_switched_off_is_not_given_to_the_plugin() {
+    let _guard = one_at_a_time();
+    let host = Host::new::<Blend>();
+    let activation: &clap_plugin_audio_ports_activation =
+        host.extension(CLAP_EXT_AUDIO_PORTS_ACTIVATION).unwrap();
+    let set = |index, active| unsafe {
+        activation.set_active.unwrap()(host.plugin, true, index, active, 32)
+    };
+    let routed = || {
+        [
+            mono(1.0, 16),
+            mono(0.5, 16),
+            Samples::F32(vec![vec![0.25; 16], vec![0.125; 16]]),
+        ]
+    };
+
+    // Every port starts active, as `audio-ports-activation` says.
+    host.activate(64);
+    let mut outputs = [mono(0.0, 16)];
+    let run = host.process(&mut routed(), &mut outputs, &[], None);
+    assert_eq!((run.status, run.heap_calls), (CLAP_PROCESS_CONTINUE, 0));
+    assert_eq!(outputs[0].f32()[0], [1.0 + 5.0 + 25.0 + 125.0; 16]);
+    assert!(!set(1, false), "not while active");
+    host.deactivate();
+
+    // The main port stays on; there is no fourth port.
+    assert!(!set(0, false));
+    assert!(!set(3, false));
+    assert!(set(1, false));
+    host.activate(64);
+    let run = host.process(&mut routed(), &mut outputs, &[], None);
+    assert_eq!(run.heap_calls, 0);
+    assert_eq!(
+        outputs[0].f32()[0],
+        [1.0 + 25.0 + 125.0; 16],
+        "the carrier is not given, whatever the host put in it"
+    );
+    host.deactivate();
+
+    assert!(set(2, false));
+    host.activate(64);
+    host.process(&mut routed(), &mut outputs, &[], None);
+    assert_eq!(
+        outputs[0].f32()[0],
+        [1.0; 16],
+        "only the main input is left"
+    );
+    host.deactivate();
+
+    // Switched back on, each is given again.
+    assert!(set(1, true) && set(2, true));
+    host.activate(64);
+    host.process(&mut routed(), &mut outputs, &[], None);
+    assert_eq!(outputs[0].f32()[0], [156.0; 16]);
+
+    // A host that gives fewer ports than it declared leaves the rest silent.
+    let mut few = [mono(1.0, 16), mono(0.5, 16)];
+    host.process(&mut few, &mut outputs, &[], None);
+    assert_eq!(outputs[0].f32()[0], [6.0; 16]);
 }
 
 // --- 64-bit audio ----------------------------------------------------------------

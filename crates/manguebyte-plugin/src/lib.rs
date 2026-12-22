@@ -112,7 +112,7 @@ pub use manguebyte_dsp::note_input::Mpe;
 use manguebyte_dsp::{ProcessContext, ProcessSpec};
 use manguebyte_params::ParamSet;
 
-pub use buses::{AuxOutput, AuxOutputs};
+pub use buses::{AuxInput, AuxInputs, AuxOutput, AuxOutputs};
 pub use controllers::{MidiController, MidiControllers};
 use editor::EditorSpec;
 pub use harness::Harness;
@@ -670,6 +670,91 @@ pub trait Plugin: Send + 'static {
         self.process_with_output(buffer, context, output);
     }
 
+    /// Processes one block as [`process_with_aux`](Self::process_with_aux)
+    /// does, and gives the auxiliary input buses of
+    /// [`AUX_INPUTS`](Self::AUX_INPUTS) in `inputs`. Every wrapper, the
+    /// standalone runner and the [`Harness`] call this; unless overridden it
+    /// calls `process_with_aux` and ignores the inputs.
+    ///
+    /// `inputs` holds the declared buses in their order, each the length of
+    /// `buffer`. A bus the host has switched off is not given
+    /// ([`AuxInputs::bus`] returns `None`); one it switched on and routed
+    /// nothing to is silent. A runner that cannot carry auxiliary inputs
+    /// gives none, so every bus looks switched off. Nothing here may
+    /// allocate, as in `process`.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use manguebyte_core::AudioBuffer;
+    /// use manguebyte_dsp::{ProcessContext, ProcessSpec};
+    /// use manguebyte_params::param_set;
+    /// use manguebyte_plugin::output::OutputBuffer;
+    /// use manguebyte_plugin::{
+    ///     AudioLayout, AuxInput, AuxInputs, AuxOutputs, Harness, Plugin, PluginInfo, PluginKind,
+    /// };
+    ///
+    /// struct NoParams {}
+    /// param_set!(NoParams {});
+    ///
+    /// /// Adds a second input to the first, when the host routes one.
+    /// struct Mixer(Arc<NoParams>);
+    ///
+    /// impl Plugin for Mixer {
+    ///     const INFO: PluginInfo = PluginInfo {
+    ///         id: "org.example.mixer",
+    ///         name: "Mixer",
+    ///         vendor: "Example",
+    ///         version: "1.0.0",
+    ///         description: "Adds a second input",
+    ///         kind: PluginKind::Effect,
+    ///     };
+    ///     const LAYOUT: AudioLayout = AudioLayout::MONO_EFFECT;
+    ///     const AUX_INPUTS: &'static [AuxInput] = &[AuxInput::new("Other", 1)];
+    ///     type Params = NoParams;
+    ///
+    ///     fn new() -> Self { Self(Arc::new(NoParams {})) }
+    ///     fn params(&self) -> Arc<NoParams> { Arc::clone(&self.0) }
+    ///     fn prepare(&mut self, _: &ProcessSpec) {}
+    ///     fn process(&mut self, _: &mut AudioBuffer<f32>, _: &ProcessContext<'_, f32>) {}
+    ///     fn process_with_inputs(
+    ///         &mut self,
+    ///         buffer: &mut AudioBuffer<f32>,
+    ///         _: &ProcessContext<'_, f32>,
+    ///         _: &mut OutputBuffer,
+    ///         _: &mut AuxOutputs,
+    ///         inputs: &AuxInputs,
+    ///     ) {
+    ///         // A bus the host switched off is not there to read.
+    ///         if let Some(other) = inputs.bus(0) {
+    ///             for (out, extra) in buffer.channel_mut(0).iter_mut().zip(other.channel(0)) {
+    ///                 *out += extra;
+    ///             }
+    ///         }
+    ///     }
+    /// }
+    ///
+    /// let mut harness = Harness::<Mixer>::new(48_000.0, 64);
+    /// let mut main = AudioBuffer::new(1, 8);
+    /// main.channel_mut(0).fill(0.25);
+    /// let mut other = AudioBuffer::new(1, 8);
+    /// other.channel_mut(0).fill(0.5);
+    /// let mixed = harness.process_with_aux_inputs(&main, &[Some(&other)]);
+    /// assert_eq!(mixed.channel(0), &[0.75; 8]);
+    /// let alone = harness.process_with_aux_inputs(&main, &[None]);
+    /// assert_eq!(alone.channel(0), &[0.25; 8]);
+    /// ```
+    fn process_with_inputs(
+        &mut self,
+        buffer: &mut AudioBuffer<f32>,
+        context: &ProcessContext<'_, f32>,
+        output: &mut OutputBuffer,
+        aux: &mut AuxOutputs,
+        inputs: &AuxInputs,
+    ) {
+        let _ = inputs;
+        self.process_with_aux(buffer, context, output, aux);
+    }
+
     /// Clears internal state such as filter memory and tails, without
     /// touching parameters.
     fn reset(&mut self) {}
@@ -832,6 +917,27 @@ pub trait Plugin: Send + 'static {
     /// - **The standalone runner**: each bus on device channels of its own,
     ///   by default the ones after the main output's.
     const AUX_OUTPUTS: &'static [AuxOutput] = &[];
+
+    /// The input buses the plugin has besides its main input and its
+    /// sidechain, in the order hosts list them after those. None unless
+    /// overridden. The plugin reads them in
+    /// [`process_with_inputs`](Self::process_with_inputs).
+    ///
+    /// They are fixed, whatever layout of [`LAYOUTS`](Self::LAYOUTS) the
+    /// host chooses, and a host can switch each on or off, which the plugin
+    /// sees as the bus being given or not:
+    ///
+    /// - **CLAP**: one audio port each, after the main input and the
+    ///   sidechain, with its name and channel count;
+    ///   `audio-ports-activation` switches them. CLAP says every port
+    ///   starts active, so [`active_by_default`](AuxInput::active_by_default)
+    ///   is not used.
+    /// - **VST 3**: one auxiliary audio input bus each, after the main and
+    ///   sidechain buses, flagged active by default as declared;
+    ///   `activateBus` switches them.
+    /// - **Audio Units, LV2 and the standalone runner**: not carried yet
+    ///   (ADR 0037): the plugin sees every bus as switched off.
+    const AUX_INPUTS: &'static [AuxInput] = &[];
 
     /// The factory presets the plugin ships, in the order hosts list them.
     /// None unless overridden.

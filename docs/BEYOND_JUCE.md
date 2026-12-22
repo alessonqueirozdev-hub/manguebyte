@@ -44,6 +44,7 @@ says where. Nothing here contains JUCE code: see
 | [Factory presets](#20-factory-presets-are-data-and-every-format-lists-them) | `getNumPrograms`, `getProgramName` and `setCurrentProgram` written by each plugin, then translated by each wrapper | A constant list of parameter values, listed in CLAP, VST 3, Audio Units and LV2 and loaded in the standalone runner and the harness; state saved afterwards is the ordinary state | [`presets.rs`](../crates/manguebyte-clap/tests/presets.rs), [`abi.rs`](../crates/manguebyte-vst3/tests/abi.rs), [`turtle.rs`](../crates/manguebyte-lv2/tests/turtle.rs) |
 | [Note-end events](#21-a-plugin-says-when-a-notes-voice-has-ended) | Nothing: `processBlock` never says when a voice ends | `Plugin::NOTE_ENDS` and `OutputBuffer::note_end`; CLAP sends `note_end`; `Synth::drain_ended` lists the ended notes without allocating | [`note_end.rs`](../crates/manguebyte-clap/tests/note_end.rs), [`note_end.rs`](../plugins/pluck/tests/note_end.rs) |
 | [The host's threads](#22-a-render-pool-can-use-the-hosts-threads) | `ThreadPool` of the plugin's own | `HostThreads` link; the CLAP wrapper offers `clap.thread-pool` and runs the pool's helper on the host's threads | [`thread_pool.rs`](../crates/manguebyte-clap/tests/thread_pool.rs) |
+| [Auxiliary inputs](#23-a-bus-the-host-switched-off-is-not-given-to-the-plugin) | Every bus's channels in the one buffer `processBlock` gets, `getBusBuffer` to pick them out | `Plugin::AUX_INPUTS`; `AuxInputs::bus` is `None` for a bus that is off; CLAP and VST 3 | [`aux_inputs.rs`](../crates/manguebyte-plugin/tests/aux_inputs.rs) |
 
 ## 1. Automation on the exact sample
 
@@ -826,6 +827,19 @@ the host's threads.
 
 **Limit.** CLAP only, and tried through the wrapper's own interface, not in
 a host ([TECH_DEBT.md](TECH_DEBT.md) item 107).
+
+## 23. A bus the host switched off is not given to the plugin
+
+A plugin lists auxiliary inputs in `Plugin::AUX_INPUTS` and reads them in
+`process_with_inputs` (ADR 0037). `AuxInputs::bus(index)` is `None` for a
+bus the host switched off, so the plugin sees the difference between "no
+second input" and "a quiet one", where a JUCE plugin reads a bus's channels
+out of one buffer and has to ask `isEnabled`. The harness routes audio to
+each bus (`process_with_aux_inputs`), and the wrappers' tests flip the
+switches as a host does.
+
+**Limit.** CLAP and VST 3 only so far; Audio Units, LV2 and the standalone
+runner give every input as off ([TECH_DEBT.md](TECH_DEBT.md) item 142).
 
 ## Where JUCE is ahead
 

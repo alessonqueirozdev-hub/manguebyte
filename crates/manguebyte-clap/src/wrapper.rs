@@ -133,8 +133,8 @@ use manguebyte_params::{Param, ParamSet};
 use manguebyte_plugin::editor::{GestureCounters, GestureReader};
 use manguebyte_plugin::output::{OutputBuffer, OutputEvent};
 use manguebyte_plugin::{
-    AudioLayout, AuxOutputs, HostThreads, ParamWatcher, Plugin, PluginKind, Tail, Timing,
-    VoiceInfo, load_state, offered_layouts, plugin_info, save_state, set_library_path,
+    AudioLayout, AuxInputs, AuxOutputs, HostThreads, ParamWatcher, Plugin, PluginKind, Tail,
+    Timing, VoiceInfo, load_state, offered_layouts, plugin_info, save_state, set_library_path,
     validate_presets,
 };
 
@@ -490,6 +490,10 @@ unsafe extern "C" fn factory_create<P: Plugin>(
                 .iter()
                 .map(|_| AtomicBool::new(true))
                 .collect(),
+            aux_in_on: P::AUX_INPUTS
+                .iter()
+                .map(|_| AtomicBool::new(true))
+                .collect(),
             active: AtomicBool::new(false),
             offline: AtomicBool::new(false),
             has_voice_info: voices.is_some(),
@@ -508,6 +512,7 @@ unsafe extern "C" fn factory_create<P: Plugin>(
                 buffer: AudioBuffer::new(P::LAYOUT.outputs, 0),
                 sidechain: AudioBuffer::new(P::LAYOUT.sidechain, 0),
                 aux: AuxOutputs::new(),
+                aux_in: AuxInputs::new(),
                 events: EventBuffer::new(),
                 piece: EventBuffer::new(),
                 changes: Vec::with_capacity(TRANSPORT_CHANGES),
@@ -582,6 +587,10 @@ pub(crate) struct Instance<P: Plugin> {
     /// (`audio-ports-activation`), in the order of [`Plugin::AUX_OUTPUTS`].
     /// Only changed while the plugin is not active.
     aux_on: Box<[AtomicBool]>,
+    /// Whether each auxiliary input port is active
+    /// (`audio-ports-activation`), in the order of [`Plugin::AUX_INPUTS`].
+    /// Only changed while the plugin is not active.
+    aux_in_on: Box<[AtomicBool]>,
     /// Whether the plugin is active, so that ports are not changed under
     /// it.
     active: AtomicBool,
@@ -616,6 +625,9 @@ struct Audio<P> {
     /// The auxiliary output ports, switched as `Instance::aux_on` was
     /// when the plugin was activated.
     aux: AuxOutputs,
+    /// The auxiliary input ports, switched as `Instance::aux_in_on` was
+    /// when the plugin was activated.
+    aux_in: AuxInputs,
     events: EventBuffer,
     /// The events of one piece of a block cut at a transport event,
     /// counted from the piece's start.
@@ -873,6 +885,10 @@ unsafe extern "C" fn plugin_activate<P: Plugin>(
         for (index, on) in instance.aux_on.iter().enumerate() {
             audio.aux.set_active(index, on.load(Ordering::Relaxed));
         }
+        audio.aux_in = AuxInputs::for_plugin::<P>(max_frames);
+        for (index, on) in instance.aux_in_on.iter().enumerate() {
+            audio.aux_in.set_active(index, on.load(Ordering::Relaxed));
+        }
         audio.events = EventBuffer::with_capacity(EVENTS_PER_BLOCK);
         audio.piece = EventBuffer::with_capacity(EVENTS_PER_BLOCK);
         audio.plugin.set_layout(layout);
@@ -1038,7 +1054,7 @@ unsafe extern "C" fn plugin_get_extension<P: Plugin>(
         ptr::from_ref(Vtables::<P>::PORTS_CONFIG).cast()
     } else if (id == CLAP_EXT_AUDIO_PORTS_ACTIVATION
         || id == CLAP_EXT_AUDIO_PORTS_ACTIVATION_COMPAT)
-        && (P::LAYOUT.sidechain > 0 || !P::AUX_OUTPUTS.is_empty())
+        && (P::LAYOUT.sidechain > 0 || !P::AUX_OUTPUTS.is_empty() || !P::AUX_INPUTS.is_empty())
     {
         ptr::from_ref(Vtables::<P>::PORTS_ACTIVATION).cast()
     } else if id == CLAP_EXT_VOICE_INFO && has_voice_info {
@@ -1107,6 +1123,7 @@ unsafe extern "C" fn plugin_process<P: Plugin>(
         audio.buffer.set_num_frames(frames);
         audio.buffer.clear();
         audio.aux.start_block(frames);
+        audio.aux_in.start_block(frames);
         let layout = audio.layout;
         instance.notice_new_labels(audio);
 
@@ -1125,6 +1142,17 @@ unsafe extern "C" fn plugin_process<P: Plugin>(
                 let index = usize::from(layout.inputs > 0);
                 if let Some(port) = inputs.get(index) {
                     read_port(port, &mut audio.sidechain, layout.sidechain);
+                }
+            }
+            // The auxiliary inputs come after the main and sidechain
+            // ports; one switched off is not given, and one the host sent
+            // nothing for stays silent.
+            let mains = port_channels(layout, true).1;
+            for (index, declared) in P::AUX_INPUTS.iter().enumerate() {
+                if let (Some(bus), Some(port)) =
+                    (audio.aux_in.bus_mut(index), inputs.get(mains + index))
+                {
+                    read_port(port, bus, declared.channels);
                 }
             }
         }
@@ -1187,6 +1215,7 @@ impl<P: Plugin> Audio<P> {
             buffer,
             sidechain,
             aux,
+            aux_in,
             events,
             piece,
             changes,
@@ -1207,7 +1236,7 @@ impl<P: Plugin> Audio<P> {
             }
             let output = &mut notes.output;
             return catch_unwind(AssertUnwindSafe(|| {
-                plugin.process_with_aux(buffer, &context, output, aux);
+                plugin.process_with_inputs(buffer, &context, output, aux, aux_in);
             }))
             .is_ok();
         }
@@ -1249,10 +1278,12 @@ impl<P: Plugin> Audio<P> {
             let finished = buffer.windowed(start..end, |window| {
                 let mut run = |context: &ProcessContext<'_, f32>| {
                     aux.windowed(start..end, |aux| {
-                        catch_unwind(AssertUnwindSafe(|| {
-                            plugin.process_with_aux(window, context, output, aux);
-                        }))
-                        .is_ok()
+                        aux_in.windowed(start..end, |inputs| {
+                            catch_unwind(AssertUnwindSafe(|| {
+                                plugin.process_with_inputs(window, context, output, aux, inputs);
+                            }))
+                            .is_ok()
+                        })
                     })
                 };
                 let context = ProcessContext::new(piece_events, &transport).with_offline(offline);
@@ -2305,7 +2336,11 @@ fn port_channels(layout: AudioLayout, is_input: bool) -> ([usize; 2], usize) {
 /// How many ports there are in one direction under `layout`: the main and
 /// sidechain ports, and after the main output the auxiliary ones.
 fn port_count<P: Plugin>(layout: AudioLayout, is_input: bool) -> usize {
-    let aux = if is_input { 0 } else { P::AUX_OUTPUTS.len() };
+    let aux = if is_input {
+        P::AUX_INPUTS.len()
+    } else {
+        P::AUX_OUTPUTS.len()
+    };
     port_channels(layout, is_input).1 + aux
 }
 
@@ -2357,14 +2392,20 @@ unsafe extern "C" fn audio_ports_get<P: Plugin>(
             return false;
         };
         if index >= count {
-            // An auxiliary output, after the main one: its own name and
+            // An auxiliary port, after the main ones: its own name and
             // width, never main, never in place.
-            let aux = P::AUX_OUTPUTS[index - count];
+            let (name, width) = if is_input {
+                let aux = P::AUX_INPUTS[index - count];
+                (aux.name, aux.channels)
+            } else {
+                let aux = P::AUX_OUTPUTS[index - count];
+                (aux.name, aux.channels)
+            };
             info.id = index as clap_id;
-            copy_text(aux.name, &mut info.name);
+            copy_text(name, &mut info.name);
             info.flags = CLAP_AUDIO_PORT_SUPPORTS_64BITS;
-            info.channel_count = aux.channels as u32;
-            info.port_type = port_type(aux.channels);
+            info.channel_count = width as u32;
+            info.port_type = port_type(width);
             info.in_place_pair = CLAP_INVALID_ID;
             return true;
         }
@@ -2473,7 +2514,7 @@ unsafe extern "C" fn ports_config_select<P: Plugin>(
         // A new configuration has its ports active again, as
         // `audio-ports-activation` says of a selection.
         instance.sidechain_on.store(true, Ordering::Relaxed);
-        for on in &instance.aux_on {
+        for on in instance.aux_on.iter().chain(&instance.aux_in_on) {
             on.store(true, Ordering::Relaxed);
         }
         true
@@ -2511,13 +2552,14 @@ unsafe extern "C" fn ports_set_active<P: Plugin>(
             instance.sidechain_on.store(is_active, Ordering::Relaxed);
             return true;
         }
-        if let Some(on) = (!is_input)
-            .then(|| index.checked_sub(mains))
-            .flatten()
-            .and_then(|aux| instance.aux_on.get(aux))
-        {
-            // An auxiliary output: off, it is not given to the plugin and
-            // is written silent.
+        let buses = if is_input {
+            &instance.aux_in_on
+        } else {
+            &instance.aux_on
+        };
+        if let Some(on) = index.checked_sub(mains).and_then(|aux| buses.get(aux)) {
+            // An auxiliary port: off, an input is not given to the plugin
+            // and an output is written silent.
             on.store(is_active, Ordering::Relaxed);
             return true;
         }

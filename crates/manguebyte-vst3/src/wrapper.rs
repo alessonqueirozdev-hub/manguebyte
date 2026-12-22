@@ -128,9 +128,9 @@ use manguebyte_dsp::{ProcessContext, ProcessSpec, Transport};
 use manguebyte_midi::MidiMessage;
 use manguebyte_params::{Param, ParamSet};
 use manguebyte_plugin::{
-    AudioLayout, AuxOutputs, MidiController, MidiControllers, ParamWatcher, Plugin, PluginKind,
-    Tail, Timing, apply_param_events, apply_preset, current_preset, load_state, offered_layouts,
-    save_state, validate_presets,
+    AudioLayout, AuxInputs, AuxOutputs, MidiController, MidiControllers, ParamWatcher, Plugin,
+    PluginKind, Tail, Timing, apply_param_events, apply_preset, current_preset, load_state,
+    offered_layouts, save_state, validate_presets,
 };
 use vst3::Steinberg::Vst::RestartFlags_::{
     kLatencyChanged, kParamTitlesChanged, kParamValuesChanged,
@@ -320,19 +320,23 @@ fn audio_buses<P: Plugin>(layout: AudioLayout, is_input: bool) -> ([usize; 2], u
 /// How many audio buses there are in one direction: those of
 /// [`audio_buses`], and after the main output the auxiliary ones.
 fn audio_bus_count<P: Plugin>(is_input: bool) -> usize {
-    let aux = if is_input { 0 } else { P::AUX_OUTPUTS.len() };
+    let aux = if is_input {
+        P::AUX_INPUTS.len()
+    } else {
+        P::AUX_OUTPUTS.len()
+    };
     audio_buses::<P>(P::LAYOUT, is_input).1 + aux
 }
 
 /// The width of audio bus `index` in one direction under `layout`, or
-/// `None` past the last bus. An auxiliary output has its fixed width.
+/// `None` past the last bus. An auxiliary bus has its fixed width.
 fn audio_bus_width<P: Plugin>(layout: AudioLayout, is_input: bool, index: usize) -> Option<usize> {
     let (widths, count) = audio_buses::<P>(layout, is_input);
     if index < count {
         return Some(widths[index]);
     }
     if is_input {
-        return None;
+        return P::AUX_INPUTS.get(index - count).map(|aux| aux.channels);
     }
     P::AUX_OUTPUTS.get(index - count).map(|aux| aux.channels)
 }
@@ -344,6 +348,16 @@ fn aux_bus<P: Plugin>(index: usize) -> Option<usize> {
     index
         .checked_sub(mains)
         .filter(|&aux| aux < P::AUX_OUTPUTS.len())
+}
+
+/// The index among the auxiliary inputs of audio input bus `index`, for
+/// one that is auxiliary: those come after the main input and the
+/// sidechain.
+fn aux_input_bus<P: Plugin>(index: usize) -> Option<usize> {
+    let mains = audio_buses::<P>(P::LAYOUT, true).1;
+    index
+        .checked_sub(mains)
+        .filter(|&aux| aux < P::AUX_INPUTS.len())
 }
 
 /// The index of the sidechain among the audio input buses, for a plugin
@@ -368,6 +382,9 @@ struct Audio<P> {
     /// The auxiliary output buses, switched as `Component::aux_active`
     /// was when the component was activated.
     aux: AuxOutputs,
+    /// The auxiliary input buses, switched as `Component::aux_in_active`
+    /// was when the component was activated.
+    aux_in: AuxInputs,
     events: EventBuffer,
     /// Controller moves and notes that arrived in a block with no audio,
     /// for the next block that has some.
@@ -519,6 +536,9 @@ pub(crate) struct Component<P: Plugin> {
     /// Whether the host has switched each auxiliary output bus on, in the
     /// order of [`Plugin::AUX_OUTPUTS`]. Each starts as declared.
     aux_active: Box<[AtomicBool]>,
+    /// Whether the host has switched each auxiliary input bus on, in the
+    /// order of [`Plugin::AUX_INPUTS`]. Each starts as declared.
+    aux_in_active: Box<[AtomicBool]>,
     /// Whether the component is active, so that buses are not rearranged
     /// under it.
     active: AtomicBool,
@@ -599,6 +619,10 @@ impl<P: Plugin> Component<P> {
                 .iter()
                 .map(|aux| AtomicBool::new(aux.active_by_default))
                 .collect(),
+            aux_in_active: P::AUX_INPUTS
+                .iter()
+                .map(|aux| AtomicBool::new(aux.active_by_default))
+                .collect(),
             active: AtomicBool::new(false),
             selected_unit: AtomicI32::new(vst::kRootUnitId),
             audio: UnsafeCell::new(Audio {
@@ -614,6 +638,7 @@ impl<P: Plugin> Component<P> {
                 buffer: AudioBuffer::new(P::LAYOUT.outputs, 0),
                 sidechain: AudioBuffer::new(P::LAYOUT.sidechain, 0),
                 aux: AuxOutputs::new(),
+                aux_in: AuxInputs::new(),
                 events: EventBuffer::new(),
                 held: EventBuffer::new(),
                 raw: EventBuffer::new(),
@@ -1392,18 +1417,28 @@ impl<P: Plugin> vst::IComponentTrait for Component<P> {
         else {
             return kInvalidArgument;
         };
-        if let Some(aux) = aux_bus::<P>(index as usize).filter(|_| !is_input) {
-            let aux = P::AUX_OUTPUTS[aux];
+        let aux = if is_input {
+            aux_input_bus::<P>(index as usize).map(|aux| {
+                (
+                    P::AUX_INPUTS[aux].name,
+                    P::AUX_INPUTS[aux].active_by_default,
+                )
+            })
+        } else {
+            aux_bus::<P>(index as usize).map(|aux| {
+                (
+                    P::AUX_OUTPUTS[aux].name,
+                    P::AUX_OUTPUTS[aux].active_by_default,
+                )
+            })
+        };
+        if let Some((name, active_by_default)) = aux {
             bus.mediaType = media;
             bus.direction = direction;
             bus.channelCount = width as i32;
-            copy_wide(aux.name, &mut bus.name);
+            copy_wide(name, &mut bus.name);
             bus.busType = BusTypes_::kAux as vst::BusType;
-            bus.flags = if aux.active_by_default {
-                default_active
-            } else {
-                0
-            };
+            bus.flags = if active_by_default { default_active } else { 0 };
             return kResultOk;
         }
         // The main bus is the first one, except that an instrument's only
@@ -1458,12 +1493,16 @@ impl<P: Plugin> vst::IComponentTrait for Component<P> {
         if is_sidechain && !self.active.load(Ordering::Relaxed) {
             self.sidechain_active.store(state != 0, Ordering::Relaxed);
         }
-        // So does an auxiliary output's, whether the plugin is given it.
-        let is_output = media == MediaTypes_::kAudio as vst::MediaType
-            && direction == BusDirections_::kOutput as vst::BusDirection;
-        if let Some(aux) = aux_bus::<P>(index as usize).filter(|_| is_output) {
-            if !self.active.load(Ordering::Relaxed) {
+        // So does an auxiliary bus's, whether the plugin is given it.
+        let is_audio = media == MediaTypes_::kAudio as vst::MediaType;
+        let is_output = is_audio && direction == BusDirections_::kOutput as vst::BusDirection;
+        let is_aux_input = is_audio && direction == BusDirections_::kInput as vst::BusDirection;
+        if !self.active.load(Ordering::Relaxed) {
+            if let Some(aux) = aux_bus::<P>(index as usize).filter(|_| is_output) {
                 self.aux_active[aux].store(state != 0, Ordering::Relaxed);
+            }
+            if let Some(aux) = aux_input_bus::<P>(index as usize).filter(|_| is_aux_input) {
+                self.aux_in_active[aux].store(state != 0, Ordering::Relaxed);
             }
         }
         kResultOk
@@ -1484,6 +1523,10 @@ impl<P: Plugin> vst::IComponentTrait for Component<P> {
                 audio.aux = AuxOutputs::for_plugin::<P>(max_block);
                 for (index, on) in self.aux_active.iter().enumerate() {
                     audio.aux.set_active(index, on.load(Ordering::Relaxed));
+                }
+                audio.aux_in = AuxInputs::for_plugin::<P>(max_block);
+                for (index, on) in self.aux_in_active.iter().enumerate() {
+                    audio.aux_in.set_active(index, on.load(Ordering::Relaxed));
                 }
                 audio.events = EventBuffer::with_capacity(EVENTS_PER_BLOCK);
                 audio.held = EventBuffer::with_capacity(HELD_EVENTS);
@@ -1756,6 +1799,7 @@ impl<P: Plugin> vst::IAudioProcessorTrait for Component<P> {
             audio.buffer.set_num_frames(frames);
             audio.buffer.clear();
             audio.aux.start_block(frames);
+            audio.aux_in.start_block(frames);
             let layout = audio.layout;
             let wide = data.symbolicSampleSize == vst::SymbolicSampleSizes_::kSample64 as i32;
             // SAFETY: the bus pointers in `data` are valid for this call,
@@ -1774,6 +1818,17 @@ impl<P: Plugin> vst::IAudioProcessorTrait for Component<P> {
                         read_bus(bus, &mut audio.sidechain, layout.sidechain, wide);
                     }
                 }
+                // The auxiliary inputs come after the main input and the
+                // sidechain; one switched off is not given, one the host
+                // routed nothing to stays silent.
+                let mains = audio_buses::<P>(P::LAYOUT, true).1;
+                for (index, declared) in P::AUX_INPUTS.iter().enumerate() {
+                    if let (Some(target), Some(bus)) =
+                        (audio.aux_in.bus_mut(index), inputs.get(mains + index))
+                    {
+                        read_bus(bus, target, declared.channels, wide);
+                    }
+                }
             }
 
             // SAFETY: the context pointer is valid for this call, or null.
@@ -1785,18 +1840,19 @@ impl<P: Plugin> vst::IAudioProcessorTrait for Component<P> {
             if layout.sidechain > 0 {
                 context = context.with_sidechain(&audio.sidechain);
             }
-            let (plugin, buffer, output, aux) = (
+            let (plugin, buffer, output, aux, aux_in) = (
                 &mut audio.plugin,
                 &mut audio.buffer,
                 &mut audio.notes.output,
                 &mut audio.aux,
+                &audio.aux_in,
             );
             output.clear();
             let timing = &mut audio.timing;
             // After the block, what the plugin now says of its latency and
             // tail; both are real-time safe calls.
             let finished = catch_unwind(AssertUnwindSafe(|| {
-                plugin.process_with_aux(buffer, &context, output, aux);
+                plugin.process_with_inputs(buffer, &context, output, aux, aux_in);
                 timing.poll(&*plugin)
             }));
             let Ok(changes) = finished else {

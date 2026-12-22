@@ -463,8 +463,15 @@ impl<P: Plugin> Engine<P> {
             self.aux.set_active(bus, heard);
         }
         self.aux.start_block(frames);
-        self.plugin
-            .process_with_aux(&mut self.work, &context, &mut self.output, &mut self.aux);
+        // The standalone runner carries no auxiliary inputs yet (ADR 0037):
+        // the plugin sees every bus as switched off.
+        self.plugin.process_with_inputs(
+            &mut self.work,
+            &context,
+            &mut self.output,
+            &mut self.aux,
+            &manguebyte_plugin::AuxInputs::new(),
+        );
         if let Some(MidiOut {
             translator,
             transmitter,

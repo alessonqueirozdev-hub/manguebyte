@@ -23,6 +23,17 @@ break the API.
   `tail`, `take_latency_reports` and `take_tail_reports` show what a host
   would have been told, so a convolution that swaps to an engine with
   another latency is tested without a host.
+- Auxiliary input buses (ADR 0037, item 110): `Plugin::AUX_INPUTS` lists
+  `AuxInput` buses (name, width, on by default) after the main input and the
+  sidechain, and `Plugin::process_with_inputs` gives them in an `AuxInputs`,
+  where a bus the host switched off is `None` and one switched on with
+  nothing routed is silent. CLAP offers them as audio ports switched by
+  `audio-ports-activation`; VST 3 as auxiliary buses switched by
+  `activateBus`. `Harness::process_with_aux_inputs` and
+  `set_aux_input_active` test them without a host. Audio Units, LV2 and the
+  standalone runner do not carry inputs yet and give the plugin every one as
+  off (item 142). Nothing breaks: the trait gained a constant and a method,
+  both defaulted.
 - Factory presets (ADR 0034): `Plugin::PRESETS` lists `Preset { name, values }`,
   sets of parameter values; a parameter a preset does not name goes to its
   default. `apply_preset`, `current_preset` and `validate_presets` do the

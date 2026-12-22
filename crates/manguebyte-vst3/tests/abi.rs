@@ -30,7 +30,8 @@ use manguebyte_dsp::{ProcessContext, ProcessSpec, Processor, Synth, Voice, split
 use manguebyte_midi::MidiMessage;
 use manguebyte_params::{BoolParam, ChoiceParam, FloatParam, FloatRange, Param, param_set};
 use manguebyte_plugin::{
-    AudioLayout, MidiController, MidiControllers, Plugin, PluginInfo, PluginKind, Preset,
+    AudioLayout, AuxInput, AuxInputs, AuxOutputs, MidiController, MidiControllers, Plugin,
+    PluginInfo, PluginKind, Preset,
 };
 use manguebyte_vst3::vst3::Steinberg::Vst::{
     self as vst, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentTrait,
@@ -2993,6 +2994,222 @@ fn switching_the_sidechain_bus_picks_the_layout_without_it() {
     let mut audio = stereo(1.0, 8);
     let processed = host.process(&mut audio, 8, Some(&mut side), vec![], vec![], None);
     assert_eq!(processed.output, stereo(1_001.5, 8));
+}
+
+// --- Auxiliary inputs -----------------------------------------------------
+
+struct BlendParams {}
+param_set!(BlendParams {});
+
+/// Adds to its mono input `10 x` the first auxiliary input, and `100 x` the
+/// left and `1000 x` the right of the second, for each that it is given.
+/// The second starts switched off.
+struct Blend {
+    params: Arc<BlendParams>,
+}
+
+impl Plugin for Blend {
+    const INFO: PluginInfo = PluginInfo {
+        id: "org.manguebyte.test.blend",
+        name: "Blend",
+        vendor: "Manguebyte",
+        version: "0.1.0",
+        description: "Adds its auxiliary inputs",
+        kind: PluginKind::Effect,
+    };
+    const LAYOUT: AudioLayout = AudioLayout::MONO_EFFECT;
+    const AUX_INPUTS: &'static [AuxInput] = &[
+        AuxInput::new("Carrier", 1),
+        AuxInput::stereo("Pair").inactive(),
+    ];
+    type Params = BlendParams;
+
+    fn new() -> Self {
+        Self {
+            params: Arc::new(BlendParams {}),
+        }
+    }
+    fn params(&self) -> Arc<BlendParams> {
+        Arc::clone(&self.params)
+    }
+    fn prepare(&mut self, _: &ProcessSpec) {}
+    fn process(&mut self, _: &mut AudioBuffer<f32>, _: &ProcessContext<'_, f32>) {
+        unreachable!("the wrapper calls process_with_inputs");
+    }
+    fn process_with_inputs(
+        &mut self,
+        buffer: &mut AudioBuffer<f32>,
+        _: &ProcessContext<'_, f32>,
+        _: &mut manguebyte_plugin::output::OutputBuffer,
+        _: &mut AuxOutputs,
+        inputs: &AuxInputs,
+    ) {
+        let frames = buffer.num_frames();
+        for (index, weights) in [&[10.0][..], &[100.0, 1_000.0][..]].into_iter().enumerate() {
+            let Some(bus) = inputs.bus(index) else {
+                continue;
+            };
+            assert_eq!(bus.num_frames(), frames, "as long as the block");
+            assert_eq!(bus.num_channels(), weights.len());
+            for (channel, weight) in weights.iter().enumerate() {
+                for (out, &sample) in buffer.channel_mut(0).iter_mut().zip(bus.channel(channel)) {
+                    *out += sample * weight;
+                }
+            }
+        }
+    }
+}
+
+impl Host {
+    /// Processes one block with `main` as the main bus, in place, and each
+    /// of `extra` as one more input bus after it, in order.
+    fn process_with_buses(&self, main: &mut [Vec<f32>], extra: &mut [Vec<Vec<f32>>]) -> Processed {
+        let frames = main[0].len();
+        let mut pointers: Vec<Vec<*mut f32>> = Vec::new();
+        pointers.push(main.iter_mut().map(|c| c.as_mut_ptr()).collect());
+        for bus in extra.iter_mut() {
+            pointers.push(bus.iter_mut().map(|c| c.as_mut_ptr()).collect());
+        }
+        let mut inputs: Vec<vst::AudioBusBuffers> = pointers
+            .iter_mut()
+            .map(|channels| vst::AudioBusBuffers {
+                numChannels: channels.len() as i32,
+                silenceFlags: 0,
+                __field0: vst::AudioBusBuffers__type0 {
+                    channelBuffers32: channels.as_mut_ptr(),
+                },
+            })
+            .collect();
+        let mut outputs = [vst::AudioBusBuffers {
+            numChannels: pointers[0].len() as i32,
+            silenceFlags: 0,
+            __field0: vst::AudioBusBuffers__type0 {
+                channelBuffers32: pointers[0].as_mut_ptr(),
+            },
+        }];
+        let changes = ComWrapper::new(Changes { queues: Vec::new() });
+        let events = ComWrapper::new(Events { events: Vec::new() });
+        let mut data = vst::ProcessData {
+            processMode: vst::ProcessModes_::kRealtime as i32,
+            symbolicSampleSize: vst::SymbolicSampleSizes_::kSample32 as i32,
+            numSamples: frames as i32,
+            numInputs: inputs.len() as i32,
+            numOutputs: 1,
+            inputs: inputs.as_mut_ptr(),
+            outputs: outputs.as_mut_ptr(),
+            inputParameterChanges: changes.as_com_ref::<IParameterChanges>().unwrap().as_ptr(),
+            outputParameterChanges: ptr::null_mut(),
+            inputEvents: events.as_com_ref::<IEventList>().unwrap().as_ptr(),
+            outputEvents: ptr::null_mut(),
+            processContext: ptr::null_mut(),
+        };
+        HEAP_CALLS.with(|calls| calls.set(0));
+        IN_PROCESS.with(|watching| watching.set(true));
+        let status = unsafe { self.processor.process(&mut data) };
+        IN_PROCESS.with(|watching| watching.set(false));
+        Processed {
+            status,
+            output: main.to_vec(),
+            heap_calls: HEAP_CALLS.with(Cell::get),
+        }
+    }
+
+    fn stop(&self) {
+        unsafe {
+            self.processor.setProcessing(0);
+            self.component.setActive(0);
+        }
+    }
+}
+
+#[test]
+fn auxiliary_input_buses_come_after_the_main_one_and_keep_their_widths() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let host = Host::new::<Blend>(plugin_factory::<Blend>());
+    assert_eq!(host.bus_count(AUDIO, INPUT), 3);
+    assert_eq!(host.bus_count(AUDIO, OUTPUT), 1);
+
+    let active = vst::BusInfo_::BusFlags_::kDefaultActive as u32;
+    let main = host.bus_info(AUDIO, INPUT, 0).unwrap();
+    assert_eq!(main.busType, vst::BusTypes_::kMain as vst::BusType);
+    let carrier = host.bus_info(AUDIO, INPUT, 1).unwrap();
+    assert_eq!(wide(&carrier.name), "Carrier");
+    assert_eq!(carrier.channelCount, 1);
+    assert_eq!(carrier.busType, vst::BusTypes_::kAux as vst::BusType);
+    assert_ne!(carrier.flags & active, 0, "on by default, as declared");
+    let pair = host.bus_info(AUDIO, INPUT, 2).unwrap();
+    assert_eq!(wide(&pair.name), "Pair");
+    assert_eq!(pair.channelCount, 2);
+    assert_eq!(pair.flags & active, 0, "off by default, as declared");
+    assert!(host.bus_info(AUDIO, INPUT, 3).is_none());
+
+    // The widths are the plugin's: only the arrangement of every bus as it
+    // is accepted, and the bus count is fixed.
+    let (mono, stereo_arr) = (vst::SpeakerArr::kMono, vst::SpeakerArr::kStereo);
+    assert_eq!(host.arrangement(INPUT, 2), Some(stereo_arr));
+    assert_eq!(host.arrange(&[mono, mono, stereo_arr], &[mono]), kResultOk);
+    assert_eq!(
+        host.arrange(&[mono, stereo_arr, stereo_arr], &[mono]),
+        kResultFalse
+    );
+    assert_eq!(host.arrange(&[mono, mono], &[mono]), kResultFalse);
+}
+
+#[test]
+fn an_input_bus_the_host_switched_off_is_not_given_to_the_plugin() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let host = Host::new::<Blend>(plugin_factory::<Blend>());
+    let routed = || vec![vec![vec![0.5; 16]], vec![vec![0.25; 16], vec![0.125; 16]]];
+
+    // As declared: the carrier on, the pair off, whatever the host put in it.
+    host.activate(48_000.0, 64);
+    let mut main = vec![vec![1.0; 16]];
+    let processed = host.process_with_buses(&mut main, &mut routed());
+    assert_eq!((processed.status, processed.heap_calls), (kResultOk, 0));
+    assert_eq!(processed.output, [vec![1.0 + 5.0; 16]]);
+    // Not switched while active.
+    assert_eq!(host.activate_bus(2, true), kResultOk);
+    let mut main = vec![vec![1.0; 16]];
+    let processed = host.process_with_buses(&mut main, &mut routed());
+    assert_eq!(processed.output, [vec![6.0; 16]]);
+    host.stop();
+
+    // Both on, from the next activation.
+    assert_eq!(host.activate_bus(2, true), kResultOk);
+    host.activate(48_000.0, 64);
+    let mut main = vec![vec![1.0; 16]];
+    let processed = host.process_with_buses(&mut main, &mut routed());
+    assert_eq!(processed.heap_calls, 0);
+    assert_eq!(processed.output, [vec![1.0 + 5.0 + 25.0 + 125.0; 16]]);
+    host.stop();
+
+    // The carrier off, the pair on.
+    assert_eq!(host.activate_bus(1, false), kResultOk);
+    assert_eq!(host.activate_bus(3, true), kInvalidArgument);
+    host.activate(48_000.0, 64);
+    let mut main = vec![vec![1.0; 16]];
+    let processed = host.process_with_buses(&mut main, &mut routed());
+    assert_eq!(processed.output, [vec![1.0 + 25.0 + 125.0; 16]]);
+    host.stop();
+
+    // Both off: only the main input is left.
+    assert_eq!(host.activate_bus(2, false), kResultOk);
+    host.activate(48_000.0, 64);
+    let mut main = vec![vec![1.0; 16]];
+    let processed = host.process_with_buses(&mut main, &mut routed());
+    assert_eq!(processed.output, [vec![1.0; 16]]);
+    host.stop();
+
+    // A host that gives fewer buses than declared leaves the rest silent.
+    assert_eq!(host.activate_bus(1, true), kResultOk);
+    host.activate(48_000.0, 64);
+    let mut main = vec![vec![1.0; 16]];
+    let processed = host.process_with_buses(&mut main, &mut []);
+    assert_eq!(processed.output, [vec![1.0; 16]]);
 }
 
 #[test]

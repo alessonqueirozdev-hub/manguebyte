@@ -122,7 +122,8 @@ pub mod prelude {
         ParamSmoother, ParamState, Smoothing, param_set,
     };
     pub use crate::plugin::{
-        AudioLayout, AuxOutput, AuxOutputs, Harness, Plugin, PluginInfo, PluginKind,
+        AudioLayout, AuxInput, AuxInputs, AuxOutput, AuxOutputs, Harness, Plugin, PluginInfo,
+        PluginKind,
     };
     pub use crate::source::{AudioSource, BufferSource, PositionableSource};
     pub use crate::{

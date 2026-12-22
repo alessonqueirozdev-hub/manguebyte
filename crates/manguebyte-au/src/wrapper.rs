@@ -1701,7 +1701,15 @@ impl<P: Plugin> Instance<P> {
                 context = context.with_sidechain(&prepared.sidechain);
             }
             prepared.aux.start_block(frames);
-            plugin.process_with_aux(&mut prepared.buffer, &context, output, &mut prepared.aux);
+            // Audio Units carry no auxiliary inputs yet (ADR 0037): the
+            // plugin sees every bus as switched off.
+            plugin.process_with_inputs(
+                &mut prepared.buffer,
+                &context,
+                output,
+                &mut prepared.aux,
+                &manguebyte_plugin::AuxInputs::new(),
+            );
         } else {
             pending.clear();
             // Bypassed, the auxiliary outputs are silent.

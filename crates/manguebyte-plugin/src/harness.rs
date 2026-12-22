@@ -12,8 +12,8 @@ use manguebyte_params::{LoadReport, ParamSet};
 use crate::editor::EditorSpec;
 use crate::output::{OutputBuffer, OutputKind};
 use crate::{
-    AudioLayout, AuxOutputs, ParamWatcher, Plugin, StateError, Tail, Timing, apply_param_events,
-    load_state, save_state,
+    AudioLayout, AuxInputs, AuxOutputs, ParamWatcher, Plugin, StateError, Tail, Timing,
+    apply_param_events, load_state, save_state,
 };
 
 /// Most events the harness will deliver in a single block.
@@ -81,6 +81,8 @@ pub struct Harness<P: Plugin> {
     sent: Vec<(u64, OutputKind)>,
     /// The auxiliary output buses of the block being rendered.
     aux: AuxOutputs,
+    /// The auxiliary input buses of the block being rendered.
+    aux_in: AuxInputs,
     /// Each auxiliary bus as the last render wrote it, whole; `None` for
     /// one that was switched off.
     aux_rendered: Vec<Option<AudioBuffer<f32>>>,
@@ -154,6 +156,7 @@ impl<P: Plugin> Harness<P> {
             },
             sent: Vec::new(),
             aux: AuxOutputs::for_plugin::<P>(max_block_size),
+            aux_in: AuxInputs::for_plugin::<P>(max_block_size),
             aux_rendered: vec![None; P::AUX_OUTPUTS.len()],
             timing,
             latency_reports: Vec::new(),
@@ -420,6 +423,29 @@ impl<P: Plugin> Harness<P> {
         self.aux.set_active(index, active);
     }
 
+    /// Switches auxiliary input bus `index` of [`Plugin::AUX_INPUTS`] on or
+    /// off from the next [`render`](Self::render) or
+    /// [`process`](Self::process), as a host does while audio is stopped.
+    /// Each starts as its
+    /// [`active_by_default`](crate::AuxInput::active_by_default) says. A bus
+    /// that is on and has nothing routed to it is silent;
+    /// [`process_with_aux_inputs`](Self::process_with_aux_inputs) routes
+    /// audio to it, and decides which buses are on for that call.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the plugin has no such bus.
+    pub fn set_aux_input_active(&mut self, index: usize, active: bool) {
+        assert!(
+            index < self.aux_in.len(),
+            "plugin {} has {} auxiliary inputs, not {}",
+            crate::plugin_info::<P>().id,
+            self.aux_in.len(),
+            index + 1
+        );
+        self.aux_in.set_active(index, active);
+    }
+
     /// Auxiliary output bus `index` as the last [`render`](Self::render)
     /// or [`process`](Self::process) wrote it, as long as that call, or
     /// `None` if the bus was switched off then or there is no such bus.
@@ -494,7 +520,7 @@ impl<P: Plugin> Harness<P> {
     /// instrument is played.
     pub fn render(&mut self, frames: usize) -> AudioBuffer<f32> {
         let mut output = AudioBuffer::new(self.layout.outputs, frames);
-        self.run(&mut output, None);
+        self.run(&mut output, None, None);
         output
     }
 
@@ -530,12 +556,48 @@ impl<P: Plugin> Harness<P> {
         self.process_through(input, Some(sidechain))
     }
 
-    fn process_through(
+    /// Passes `input` through the plugin while each of `aux_inputs` plays
+    /// on the auxiliary input bus of the same index in
+    /// [`Plugin::AUX_INPUTS`], and returns the result.
+    ///
+    /// `Some` routes that audio to the bus, switched on; `None`, and a bus
+    /// past the end of `aux_inputs`, is a bus the host switched off, which
+    /// the plugin is not given. As with the input, extra channels are
+    /// ignored and missing ones are silent. This call decides which buses
+    /// are on, over [`set_aux_input_active`](Self::set_aux_input_active).
+    ///
+    /// # Panics
+    ///
+    /// Panics if a buffer differs in length from `input`, or if
+    /// `aux_inputs` has more buses than the plugin declares.
+    pub fn process_with_aux_inputs(
         &mut self,
         input: &AudioBuffer<f32>,
-        sidechain: Option<&AudioBuffer<f32>>,
+        aux_inputs: &[Option<&AudioBuffer<f32>>],
     ) -> AudioBuffer<f32> {
+        assert!(
+            aux_inputs.len() <= self.aux_in.len(),
+            "plugin {} has {} auxiliary inputs, not {}",
+            crate::plugin_info::<P>().id,
+            self.aux_in.len(),
+            aux_inputs.len()
+        );
+        for bus in aux_inputs.iter().flatten() {
+            assert_eq!(
+                input.num_frames(),
+                bus.num_frames(),
+                "the input and the auxiliary inputs must have the same length"
+            );
+        }
         let mut output = AudioBuffer::new(self.layout.outputs, input.num_frames());
+        self.copy_main(input, &mut output);
+        self.run(&mut output, None, Some(aux_inputs));
+        output
+    }
+
+    /// Copies the channels of `input` the main input and output share into
+    /// `output`.
+    fn copy_main(&self, input: &AudioBuffer<f32>, output: &mut AudioBuffer<f32>) {
         let shared = self
             .layout
             .inputs
@@ -546,7 +608,16 @@ impl<P: Plugin> Harness<P> {
                 .channel_mut(channel)
                 .copy_from_slice(input.channel(channel));
         }
-        self.run(&mut output, sidechain);
+    }
+
+    fn process_through(
+        &mut self,
+        input: &AudioBuffer<f32>,
+        sidechain: Option<&AudioBuffer<f32>>,
+    ) -> AudioBuffer<f32> {
+        let mut output = AudioBuffer::new(self.layout.outputs, input.num_frames());
+        self.copy_main(input, &mut output);
+        self.run(&mut output, sidechain, None);
         output
     }
 
@@ -566,10 +637,21 @@ impl<P: Plugin> Harness<P> {
         self.plugin.reset();
     }
 
-    fn run(&mut self, buffer: &mut AudioBuffer<f32>, sidechain: Option<&AudioBuffer<f32>>) {
+    fn run(
+        &mut self,
+        buffer: &mut AudioBuffer<f32>,
+        sidechain: Option<&AudioBuffer<f32>>,
+        aux_inputs: Option<&[Option<&AudioBuffer<f32>>]>,
+    ) {
         // The same arithmetic as inside a host, where the wrappers do this.
         let _quiet = NoDenormals::new();
         let frames = buffer.num_frames();
+        if let Some(given) = aux_inputs {
+            for index in 0..self.aux_in.len() {
+                let routed = given.get(index).is_some_and(Option::is_some);
+                self.aux_in.set_active(index, routed);
+            }
+        }
         for (index, rendered) in self.aux_rendered.iter_mut().enumerate() {
             *rendered = self
                 .aux
@@ -607,13 +689,26 @@ impl<P: Plugin> Harness<P> {
                 }
                 context = context.with_sidechain(&self.sidechain);
             }
+            self.aux_in.start_block(length);
+            if let Some(given) = aux_inputs {
+                for (index, whole) in given.iter().enumerate() {
+                    if let (Some(whole), Some(bus)) = (whole, self.aux_in.bus_mut(index)) {
+                        let shared = whole.num_channels().min(bus.num_channels());
+                        for channel in 0..shared {
+                            bus.channel_mut(channel)
+                                .copy_from_slice(&whole.channel(channel)[done..done + length]);
+                        }
+                    }
+                }
+            }
             let plugin = &mut self.plugin;
             let output = &mut self.output;
             let aux = &mut self.aux;
+            let aux_in = &self.aux_in;
             output.clear();
             aux.start_block(length);
             buffer.windowed(done..done + length, |block| {
-                plugin.process_with_aux(block, &context, output, aux);
+                plugin.process_with_inputs(block, &context, output, aux, aux_in);
             });
             for (index, rendered) in self.aux_rendered.iter_mut().enumerate() {
                 if let (Some(whole), Some(bus)) = (rendered.as_mut(), self.aux.bus(index)) {

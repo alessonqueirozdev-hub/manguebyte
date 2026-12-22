@@ -1384,11 +1384,14 @@ impl<P: Plugin> Instance<P> {
             first += declared.channels;
         }
         audio.aux.start_block(frames);
-        audio.plugin.process_with_aux(
+        // LV2 carries no auxiliary inputs yet (ADR 0037): the plugin sees
+        // every bus as switched off.
+        audio.plugin.process_with_inputs(
             &mut audio.buffer,
             &context,
             &mut audio.output,
             &mut audio.aux,
+            &manguebyte_plugin::AuxInputs::new(),
         );
 
         // What the plugin sent goes out on the notify port as MIDI 1.0, on
