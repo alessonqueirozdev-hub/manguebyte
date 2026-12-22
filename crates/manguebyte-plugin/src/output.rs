@@ -84,6 +84,14 @@ pub enum OutputKind {
         /// The note.
         note: NoteRef,
     },
+    /// A voice of a note the plugin was *given* has finished sounding, so
+    /// the host can free what it keeps for that note (CLAP's `note_end`).
+    /// Only CLAP has such an event; the other formats, which know a note by
+    /// its note-off alone, send nothing for it (ADR 0035).
+    NoteEnd {
+        /// The note, as the plugin was given it.
+        note: NoteRef,
+    },
     /// One note is shaped, in the unit documented on [`Expression`].
     NoteExpression {
         /// The note.
@@ -180,6 +188,13 @@ impl OutputBuffer {
     /// Releases a note. Returns whether there was room.
     pub fn note_off(&mut self, offset: u32, note: NoteRef, velocity: f32) -> bool {
         self.send(offset, OutputKind::NoteOff { note, velocity })
+    }
+
+    /// Says that the voice of `note`, a note the plugin was given, has
+    /// finished sounding. Returns whether there was room. See
+    /// [`Plugin::NOTE_ENDS`](crate::Plugin::NOTE_ENDS).
+    pub fn note_end(&mut self, offset: u32, note: NoteRef) -> bool {
+        self.send(offset, OutputKind::NoteEnd { note })
     }
 
     /// Shapes a sounding note. Returns whether there was room.
@@ -528,6 +543,8 @@ impl OutputTranslator {
                 };
                 self.write(group, off, &mut emit);
             }
+            // Nothing in MIDI says a voice has finished.
+            OutputKind::NoteEnd { .. } => {}
             OutputKind::NoteChoke { note } => {
                 let NoteRef { channel, key, .. } = self.identified.end(note);
                 let off = ChannelVoice2::NoteOff {

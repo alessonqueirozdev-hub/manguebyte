@@ -512,6 +512,10 @@ pub struct Synth<V, S: Sample = f32> {
     thinned: bool,
     /// Whether notes started or ended since the budget was shared out.
     changed: bool,
+    /// The notes whose voices finished sounding, or were taken over, and
+    /// have not been taken with [`drain_ended`](Self::drain_ended). Has
+    /// room for two for every voice; one that does not fit is dropped.
+    ended: Vec<NoteRef>,
 }
 
 impl<S: Sample, V: Voice<S>> Synth<V, S> {
@@ -529,6 +533,7 @@ impl<S: Sample, V: Voice<S>> Synth<V, S> {
             .collect();
         Self {
             voice_limit: slots.len(),
+            ended: Vec::with_capacity(slots.len() * 2),
             order: Vec::with_capacity(slots.len()),
             slots,
             clock: 0,
@@ -891,6 +896,10 @@ impl<S: Sample, V: Voice<S>> Synth<V, S> {
                 .max_by_key(|(_, slot)| slot.started)
                 .map(|(index, _)| index);
             if let Some(index) = held {
+                let slurred = self.slots[index].note;
+                if slurred != note {
+                    self.note_over(slurred);
+                }
                 let slot = &mut self.slots[index];
                 slot.note = note;
                 slot.started = self.clock;
@@ -910,6 +919,11 @@ impl<S: Sample, V: Voice<S>> Synth<V, S> {
             return;
         };
 
+        // A voice taken over from another note ends that note.
+        if same_note.is_none() && self.slots[index].stage != Stage::Idle {
+            let taken = self.slots[index].note;
+            self.note_over(taken);
+        }
         let fade = self.fade;
         let slot = &mut self.slots[index];
         // A voice a budget silenced has nothing to carry on with: struck
@@ -1150,8 +1164,58 @@ impl<S: Sample, V: Voice<S>> Synth<V, S> {
             if slot.stage == Stage::Released && !slot.voice.is_active() {
                 slot.stage = Stage::Idle;
                 slot.share = WHOLE;
+                if self.ended.len() < self.ended.capacity() {
+                    self.ended.push(slot.note);
+                }
             }
         }
+    }
+
+    /// Remembers that the voice of `note` is over, if there is room.
+    fn note_over(&mut self, note: NoteRef) {
+        if self.ended.len() < self.ended.capacity() {
+            self.ended.push(note);
+        }
+    }
+
+    /// Takes the notes whose voices have finished sounding since this was
+    /// last called, oldest first: a voice whose release ran out, one taken
+    /// over by a new note, one a legato note slurred away from. A plugin
+    /// that tells its host, as CLAP's `note_end` does, calls this after each
+    /// block and says one for each. Real-time safe: the room is set aside
+    /// when the synth is made, two notes for every voice, and a note that
+    /// does not fit is dropped.
+    ///
+    /// The frame is not known: a voice's sound runs out somewhere inside a
+    /// block, and this says only that it has by the block's end. A note
+    /// struck again on its own key, which restarts its voice, is not ended.
+    ///
+    /// ```
+    /// use manguebyte_core::AudioBuffer;
+    /// use manguebyte_dsp::event::NoteRef;
+    /// use manguebyte_dsp::{ProcessSpec, Processor, Synth, Voice};
+    /// # #[derive(Default)] struct Beep { level: f32 }
+    /// # impl Voice for Beep {
+    /// #     fn prepare(&mut self, _: &ProcessSpec) {}
+    /// #     fn note_on(&mut self, _: NoteRef, v: f32) { self.level = v; }
+    /// #     fn note_off(&mut self, _: f32) { self.level = 0.0; }
+    /// #     fn choke(&mut self) { self.level = 0.0; }
+    /// #     fn is_active(&self) -> bool { self.level > 0.0 }
+    /// #     fn render(&mut self, _: &mut AudioBuffer) {}
+    /// # }
+    /// let mut synth = Synth::with_voices(2, Beep::default);
+    /// synth.prepare(&ProcessSpec { sample_rate: 48_000.0, max_block_size: 8, num_channels: 1 });
+    /// let note = NoteRef::new(0, 60);
+    /// synth.note_on(note, 0.5);
+    /// assert_eq!(synth.drain_ended().count(), 0, "still held");
+    /// synth.note_off(note, 0.0);
+    /// let mut block = AudioBuffer::<f32>::new(1, 8);
+    /// synth.process(&mut block);
+    /// assert_eq!(synth.drain_ended().collect::<Vec<_>>(), [note]);
+    /// assert_eq!(synth.drain_ended().count(), 0, "told once");
+    /// ```
+    pub fn drain_ended(&mut self) -> std::vec::Drain<'_, NoteRef> {
+        self.ended.drain(..)
     }
 
     /// Chooses the voice for a new note: the first free one, or else the one
@@ -1243,6 +1307,7 @@ impl<S: Sample, V: Voice<S>> Processor<S> for Synth<V, S> {
         self.clock = 0;
         self.sustain = [false; 16];
         self.thinned = false;
+        self.ended.clear();
         for slot in &mut self.slots {
             slot.stop();
             slot.note = NoteRef::new(0, 0);
@@ -1710,6 +1775,64 @@ mod tests {
         run(&mut synth, 2, &[(0, elsewhere)]);
         let voice = synth.voices_mut().find(|voice| voice.key == 40.0).unwrap();
         assert_eq!((voice.bend, voice.controller), (0.0, None));
+    }
+
+    #[test]
+    fn a_note_whose_release_has_run_out_is_ended_once() {
+        let mut synth = synth(2);
+        run(&mut synth, 4, &[(0, on(60))]);
+        assert_eq!(synth.drain_ended().count(), 0, "held notes have not ended");
+        // Released on the block's last frame, so that the two-frame release
+        // is still sounding when the block ends.
+        run(&mut synth, 4, &[(3, off(60))]);
+        assert_eq!(synth.drain_ended().count(), 0);
+        run(&mut synth, 4, &[]);
+        assert_eq!(
+            synth.drain_ended().collect::<Vec<_>>(),
+            [NoteRef::new(0, 60)]
+        );
+        run(&mut synth, 4, &[]);
+        assert_eq!(synth.drain_ended().count(), 0, "told once");
+    }
+
+    #[test]
+    fn a_note_taken_over_by_another_is_ended() {
+        let mut synth = synth(1);
+        run(&mut synth, 4, &[(0, on(60))]);
+        run(&mut synth, 4, &[(0, on(64))]);
+        assert_eq!(
+            synth.drain_ended().collect::<Vec<_>>(),
+            [NoteRef::new(0, 60)]
+        );
+    }
+
+    #[test]
+    fn a_note_struck_again_on_its_own_key_is_not_ended() {
+        let mut synth = synth(2);
+        run(&mut synth, 4, &[(0, on(60))]);
+        run(&mut synth, 4, &[(0, on(60))]);
+        assert_eq!(synth.drain_ended().count(), 0);
+    }
+
+    #[test]
+    fn a_note_slurred_away_from_is_ended() {
+        let mut synth = synth(2);
+        synth.set_legato(true);
+        run(&mut synth, 4, &[(0, on(60))]);
+        run(&mut synth, 4, &[(0, on(64))]);
+        assert_eq!(
+            synth.drain_ended().collect::<Vec<_>>(),
+            [NoteRef::new(0, 60)]
+        );
+    }
+
+    #[test]
+    fn a_reset_forgets_the_notes_not_yet_told() {
+        let mut synth = synth(1);
+        run(&mut synth, 4, &[(0, on(60))]);
+        run(&mut synth, 4, &[(0, on(64))]);
+        synth.reset();
+        assert_eq!(synth.drain_ended().count(), 0);
     }
 
     #[test]

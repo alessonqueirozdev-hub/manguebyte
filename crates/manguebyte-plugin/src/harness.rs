@@ -147,7 +147,7 @@ impl<P: Plugin> Harness<P> {
             transport: clock.transport(),
             clock,
             position: 0,
-            output: if P::NOTE_OUTPUT {
+            output: if P::NOTE_OUTPUT || P::NOTE_ENDS {
                 OutputBuffer::with_capacity(EVENTS_PER_BLOCK)
             } else {
                 OutputBuffer::new()
@@ -344,7 +344,8 @@ impl<P: Plugin> Harness<P> {
     /// [`Plugin::process_with_output`], each on its frame of the timeline
     /// as [`position`](Self::position) counts them. An event sent past the
     /// end of its block is on the block's last frame, as a host would have
-    /// it. Empty for a plugin that does not set [`Plugin::NOTE_OUTPUT`].
+    /// it. Empty for a plugin that sets neither [`Plugin::NOTE_OUTPUT`] nor
+    /// [`Plugin::NOTE_ENDS`].
     ///
     /// The frames do not depend on the block sizes the plugin was given,
     /// so comparing what two [block patterns](Self::with_block_pattern)

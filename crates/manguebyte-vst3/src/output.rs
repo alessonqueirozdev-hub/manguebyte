@@ -103,6 +103,8 @@ impl NoteSender {
                 }
                 OutputKind::NoteOff { note, velocity } => add(note_off(ids.end(note), velocity)),
                 OutputKind::NoteChoke { note } => add(note_off(ids.end(note), 0.0)),
+                // VST 3 knows a note by its note-off alone.
+                OutputKind::NoteEnd { .. } => {}
                 OutputKind::NoteExpression {
                     note,
                     expression,

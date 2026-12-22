@@ -501,8 +501,12 @@ unsafe extern "C" fn factory_create<P: Plugin>(
                 piece: EventBuffer::new(),
                 changes: Vec::with_capacity(TRANSPORT_CHANGES),
                 input: NoteInput::new(P::MPE),
-                notes: NoteSender::new(if P::NOTE_OUTPUT { EVENTS_PER_BLOCK } else { 0 }),
-                piece_output: if P::NOTE_OUTPUT {
+                notes: NoteSender::new(if P::NOTE_OUTPUT || P::NOTE_ENDS {
+                    EVENTS_PER_BLOCK
+                } else {
+                    0
+                }),
+                piece_output: if P::NOTE_OUTPUT || P::NOTE_ENDS {
                     OutputBuffer::with_capacity(EVENTS_PER_BLOCK)
                 } else {
                     OutputBuffer::new()
@@ -741,7 +745,7 @@ unsafe extern "C" fn plugin_init<P: Plugin>(plugin: *const clap_plugin) -> bool 
             };
             let _ = instance.host_preset_load.set(host_presets);
         }
-        if P::NOTE_OUTPUT {
+        if P::NOTE_OUTPUT || P::NOTE_ENDS {
             // SAFETY: the extension is asked for with its own type, on the
             // main thread, inside `init`.
             let ports = unsafe {
@@ -1017,7 +1021,7 @@ unsafe extern "C" fn plugin_get_extension<P: Plugin>(
         ptr::from_ref(Vtables::<P>::STATE).cast()
     } else if id == CLAP_EXT_AUDIO_PORTS {
         ptr::from_ref(Vtables::<P>::AUDIO_PORTS).cast()
-    } else if id == CLAP_EXT_NOTE_PORTS && (takes_notes::<P>() || P::NOTE_OUTPUT) {
+    } else if id == CLAP_EXT_NOTE_PORTS && (takes_notes::<P>() || P::NOTE_OUTPUT || P::NOTE_ENDS) {
         ptr::from_ref(Vtables::<P>::NOTE_PORTS).cast()
     } else if id == CLAP_EXT_LATENCY {
         ptr::from_ref(Vtables::<P>::LATENCY).cast()
@@ -2545,7 +2549,7 @@ unsafe extern "C" fn note_ports_count<P: Plugin>(
     u32::from(if is_input {
         takes_notes::<P>()
     } else {
-        P::NOTE_OUTPUT
+        P::NOTE_OUTPUT || P::NOTE_ENDS
     })
 }
 
@@ -2563,7 +2567,7 @@ unsafe extern "C" fn note_ports_get<P: Plugin>(
         let present = if is_input {
             takes_notes::<P>()
         } else {
-            P::NOTE_OUTPUT
+            P::NOTE_OUTPUT || P::NOTE_ENDS
         };
         if index != 0 || !present {
             return false;
