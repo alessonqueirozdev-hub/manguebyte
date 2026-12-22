@@ -1782,8 +1782,9 @@ mod tests {
         let mut synth = synth(2);
         run(&mut synth, 4, &[(0, on(60))]);
         assert_eq!(synth.drain_ended().count(), 0, "held notes have not ended");
-        run(&mut synth, 4, &[(0, off(60))]);
-        // The release is still sounding at the end of this block.
+        // Released on the block's last frame, so that the two-frame release
+        // is still sounding when the block ends.
+        run(&mut synth, 4, &[(3, off(60))]);
         assert_eq!(synth.drain_ended().count(), 0);
         run(&mut synth, 4, &[]);
         assert_eq!(
