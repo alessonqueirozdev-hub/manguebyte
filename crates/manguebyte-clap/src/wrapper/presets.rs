@@ -192,12 +192,17 @@ unsafe extern "C" fn provider_init<P: Plugin>(
 
 unsafe extern "C" fn provider_destroy<P: Plugin>(provider: *const clap_preset_discovery_provider) {
     guard((), || {
+        // The pointer is read out of `provider_data` as it was stored by
+        // `factory_create`, not through a reference to the whole provider:
+        // a pointer made from a shared reference may not be used to free.
         // SAFETY: the host passes a provider we created, once, and uses it
-        // no more.
-        let Some(own) = (unsafe { provider_of::<P>(provider) }) else {
+        // no more; the first field is valid to read.
+        let Some(own) = (unsafe { provider.as_ref() })
+            .map(|clap| clap.provider_data.cast::<Provider<P>>())
+            .filter(|own| !own.is_null())
+        else {
             return;
         };
-        let own = ptr::from_ref(own).cast_mut();
         // SAFETY: `own` is the allocation `factory_create` made with
         // `Box::into_raw`, and nothing refers to it after `destroy`.
         drop(unsafe { Box::from_raw(own) });
