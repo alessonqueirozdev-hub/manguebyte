@@ -27,10 +27,13 @@ never changes them costs two calls per block.
 
 **Each format tells the host the way it has:**
 
-- **CLAP.** The latency is only allowed to change when the plugin is
-  activated, so a new latency is stored for `latency.get` and the host is
-  asked to restart the plugin (`request_restart`, thread-safe); it reads
-  the latency again at the next `activate`. A new tail is stored for
+- **CLAP.** The latency is only allowed to change while the plugin is
+  being activated (`ext/latency.h`), so a new latency is not stored while
+  it runs: `latency.get` goes on answering what `activate` read, and the
+  host is asked to restart the plugin (`request_restart`, thread-safe).
+  The next `activate` reads the new latency and, if it differs from the
+  one the host was last told, calls the host's `latency.changed` (the
+  latency before the first activation is zero). A new tail is stored for
   `tail.get` and the host's `tail.changed` is called, which CLAP allows on
   the audio thread; the host extension is looked up once in `init`.
 - **VST 3.** The new values are stored for `getLatencySamples` and

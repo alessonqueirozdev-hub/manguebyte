@@ -820,8 +820,10 @@ pub trait Plugin: Send + 'static {
     /// wrappers ask again after every block, on the audio thread, so this
     /// must be cheap and real-time safe, and tell the host when the answer
     /// moved, in the way each format has: CLAP asks the host to restart
-    /// the plugin, which it may do only then, since the latency is read
-    /// when a plugin is activated; VST 3 restarts the component with
+    /// the plugin, which it may do only then, since the latency may change
+    /// only while a plugin is activated: `latency.get` keeps the old value
+    /// until the next `activate`, which reads the new one and calls the
+    /// host's `latency.changed`; VST 3 restarts the component with
     /// `kLatencyChanged`; an Audio Unit notifies the listeners of
     /// `kAudioUnitProperty_Latency`; LV2 writes it to its latency port
     /// after every block (ADR 0033).
