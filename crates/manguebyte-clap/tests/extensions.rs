@@ -950,9 +950,7 @@ fn a_value_that_is_not_a_number_never_reaches_the_plugin() {
     assert_unmoved(host.param_value(CUTOFF), before);
 
     // A flush, which stores the values itself, does not store them either.
-    host.flush(vec![
-        value(0, CUTOFF, -1, -1, f64::NAN),
-    ]);
+    host.flush(vec![value(0, CUTOFF, -1, -1, f64::NAN)]);
     assert_unmoved(host.param_value(CUTOFF), before);
 
     // An infinite position is not dropped: it is the range's nearer end.

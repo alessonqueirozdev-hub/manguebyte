@@ -921,11 +921,7 @@ fn a_value_that_is_not_a_number_never_reaches_the_plugin() {
     let mut audio = stereo(1.0, 64);
     let changes = vec![(
         param_id(LEVEL),
-        vec![
-            (10, f64::NAN),
-            (20, f64::NAN),
-            (40, 0.5),
-        ],
+        vec![(10, f64::NAN), (20, f64::NAN), (40, 0.5)],
     )];
     let processed = host.process(&mut audio, 64, None, changes, vec![], None);
 
