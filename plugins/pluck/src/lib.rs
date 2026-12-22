@@ -37,7 +37,7 @@ use std::sync::Arc;
 
 use manguebyte::midi::keyboard::{HeardKeys, KeyboardState as SoundingKeys, PlayedKeys};
 use manguebyte::plugin::{
-    Tail,
+    Preset, Tail,
     editor::{EditorSpec, HostSize},
 };
 use manguebyte::prelude::*;
@@ -720,6 +720,40 @@ impl Plugin for Pluck {
         kind: PluginKind::Instrument,
     };
     const LAYOUT: AudioLayout = AudioLayout::STEREO_INSTRUMENT;
+    /// Four sounds a host lists in its preset browser. The level is not
+    /// named, so each plays at the default level, under the soft knee.
+    const PRESETS: &'static [Preset] = &[
+        Preset::new("Init", &[]),
+        Preset::new(
+            "Soft pluck",
+            &[
+                ("cutoff", 900.0),
+                ("resonance", 1.0),
+                ("decay", 0.5),
+                ("release", 0.6),
+                ("reverb", 0.4),
+            ],
+        ),
+        Preset::new(
+            "Bright and dry",
+            &[
+                ("cutoff", 8_000.0),
+                ("resonance", 3.0),
+                ("decay", 0.15),
+                ("release", 0.2),
+                ("reverb", 0.0),
+            ],
+        ),
+        Preset::new(
+            "Long hall",
+            &[
+                ("cutoff", 2_500.0),
+                ("decay", 1.5),
+                ("release", 2.0),
+                ("reverb", 0.9),
+            ],
+        ),
+    ];
     type Params = PluckParams;
 
     fn new() -> Self {

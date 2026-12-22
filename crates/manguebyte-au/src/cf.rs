@@ -84,6 +84,24 @@ pub(crate) fn array(values: &[Owned]) -> Option<Owned> {
     })
 }
 
+/// A new array of `values` made with no callbacks, so that it neither
+/// retains nor releases what it points at, which may be anything that
+/// outlives the array. That is how Apple's base class makes the array of
+/// `kAudioUnitProperty_FactoryPresets`, whose elements are pointers to
+/// `AUPreset` structures.
+pub(crate) fn array_of_pointers(values: &[*const c_void]) -> Option<Owned> {
+    // SAFETY: the list holds `values.len()` pointers, which the array only
+    // stores; with null callbacks CoreFoundation never calls into them.
+    Owned::new(unsafe {
+        CFArrayCreate(
+            std::ptr::null(),
+            values.as_ptr(),
+            values.len() as CFIndex,
+            std::ptr::null(),
+        )
+    })
+}
+
 /// A new, empty dictionary of objects.
 pub(crate) fn dictionary() -> Option<Owned> {
     // SAFETY: CoreFoundation's own callbacks for a dictionary of objects.

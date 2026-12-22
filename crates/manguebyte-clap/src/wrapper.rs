@@ -94,6 +94,9 @@ use clap_sys::ext::note_name::{CLAP_EXT_NOTE_NAME, clap_note_name, clap_plugin_n
 use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
 use clap_sys::ext::posix_fd_support::CLAP_EXT_POSIX_FD_SUPPORT;
+use clap_sys::ext::preset_load::{
+    CLAP_EXT_PRESET_LOAD, CLAP_EXT_PRESET_LOAD_COMPAT, clap_host_preset_load,
+};
 use clap_sys::ext::render::{
     CLAP_EXT_RENDER, CLAP_RENDER_OFFLINE, CLAP_RENDER_REALTIME, clap_plugin_render,
     clap_plugin_render_mode,
@@ -106,6 +109,9 @@ use clap_sys::ext::voice_info::{
     clap_plugin_voice_info, clap_voice_info,
 };
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
+use clap_sys::factory::preset_discovery::{
+    CLAP_PRESET_DISCOVERY_FACTORY_ID, CLAP_PRESET_DISCOVERY_FACTORY_ID_COMPAT,
+};
 use clap_sys::fixedpoint::{CLAP_BEATTIME_FACTOR, CLAP_SECTIME_FACTOR};
 use clap_sys::host::clap_host;
 use clap_sys::id::{CLAP_INVALID_ID, clap_id};
@@ -125,11 +131,13 @@ use manguebyte_plugin::editor::{GestureCounters, GestureReader};
 use manguebyte_plugin::output::{OutputBuffer, OutputEvent};
 use manguebyte_plugin::{
     AudioLayout, AuxOutputs, ParamWatcher, Plugin, PluginKind, Tail, Timing, VoiceInfo, load_state,
-    offered_layouts, plugin_info, save_state, set_library_path,
+    offered_layouts, plugin_info, save_state, set_library_path, validate_presets,
 };
 
 use crate::gui::{self, Gui, GuiVtables, HostRef, SharedFlags};
 use crate::output::NoteSender;
+
+mod presets;
 
 /// Most events delivered to the plugin in one block. Extra events are
 /// dropped rather than allocated for.
@@ -316,6 +324,11 @@ unsafe extern "C" fn entry_get_factory<P: Plugin>(factory_id: *const c_char) -> 
     let id = unsafe { CStr::from_ptr(factory_id) };
     if id == CLAP_PLUGIN_FACTORY_ID {
         ptr::from_ref(Vtables::<P>::FACTORY).cast()
+    } else if (id == CLAP_PRESET_DISCOVERY_FACTORY_ID
+        || id == CLAP_PRESET_DISCOVERY_FACTORY_ID_COMPAT)
+        && !P::PRESETS.is_empty()
+    {
+        ptr::from_ref(presets::PresetVtables::<P>::FACTORY).cast()
     } else {
         ptr::null()
     }
@@ -413,7 +426,7 @@ unsafe extern "C" fn factory_create<P: Plugin>(
 
         let plugin = P::new();
         let params = plugin.params();
-        if params.validate().is_err() {
+        if params.validate().is_err() || validate_presets::<P>(&params).is_err() {
             return ptr::null();
         }
         // Asked once, right after the parameters, as the contract says.
@@ -457,6 +470,7 @@ unsafe extern "C" fn factory_create<P: Plugin>(
             latency: AtomicU32::new(0),
             tail: AtomicU32::new(INFINITE_TAIL),
             host_tail: OnceLock::new(),
+            host_preset_load: OnceLock::new(),
             layouts: offered_layouts::<P>(),
             config: AtomicUsize::new(0),
             sidechain_on: AtomicBool::new(true),
@@ -531,6 +545,10 @@ pub(crate) struct Instance<P: Plugin> {
     /// the host cannot be asked for an extension. `None` inside if the
     /// host has none.
     host_tail: OnceLock<Option<clap_host_tail>>,
+    /// The host's `preset-load` extension, looked up once on the main thread
+    /// in `init`, to tell it which preset a `preset-load` call loaded.
+    /// `None` inside if the host has none.
+    host_preset_load: OnceLock<Option<clap_host_preset_load>>,
     /// The layouts offered as `audio-ports-config` configurations, the
     /// plugin's own first; a configuration's id is its index.
     layouts: Vec<AudioLayout>,
@@ -709,6 +727,20 @@ unsafe extern "C" fn plugin_init<P: Plugin>(plugin: *const clap_plugin) -> bool 
         // thread, inside `init`.
         let host_tail = unsafe { instance.host.extension::<clap_host_tail>(CLAP_EXT_TAIL) };
         let _ = instance.host_tail.set(host_tail);
+        if !P::PRESETS.is_empty() {
+            // SAFETY: as above; both ids name the same `clap_host_preset_load`.
+            let host_presets = unsafe {
+                instance
+                    .host
+                    .extension::<clap_host_preset_load>(CLAP_EXT_PRESET_LOAD)
+                    .or_else(|| {
+                        instance
+                            .host
+                            .extension::<clap_host_preset_load>(CLAP_EXT_PRESET_LOAD_COMPAT)
+                    })
+            };
+            let _ = instance.host_preset_load.set(host_presets);
+        }
         if P::NOTE_OUTPUT {
             // SAFETY: the extension is asked for with its own type, on the
             // main thread, inside `init`.
@@ -975,6 +1007,10 @@ unsafe extern "C" fn plugin_get_extension<P: Plugin>(
         ptr::from_ref(GuiVtables::<P>::TIMER).cast()
     } else if has_editor && id == CLAP_EXT_POSIX_FD_SUPPORT {
         ptr::from_ref(GuiVtables::<P>::FD).cast()
+    } else if (id == CLAP_EXT_PRESET_LOAD || id == CLAP_EXT_PRESET_LOAD_COMPAT)
+        && !P::PRESETS.is_empty()
+    {
+        ptr::from_ref(presets::PresetVtables::<P>::LOAD).cast()
     } else if id == CLAP_EXT_PARAMS {
         ptr::from_ref(Vtables::<P>::PARAMS).cast()
     } else if id == CLAP_EXT_STATE {

@@ -57,6 +57,31 @@
 //! comparing values, which would report the host's automation and restored
 //! state back to it as a person's edits.
 //!
+//! # Factory presets
+//!
+//! A plugin with [`Plugin::PRESETS`] has one program list, its presets, on
+//! the root unit, and a parameter that selects from it, after the hidden
+//! controller parameters ([`PROGRAM_PARAM_ID`]). A preset is nothing but
+//! parameter values (ADR 0034): choosing one writes the parameters, which
+//! are atomics, and the plugin hears the changes as events like any others.
+//!
+//! - While blocks do not run, `setParamNormalized` loads the preset at once,
+//!   the controller reports the new values, and the host is told to read
+//!   them again (`kParamValuesChanged`, with the other news, by
+//!   [`Component::tell_host`]).
+//! - While blocks run, the host's choice arrives in `process` like any
+//!   other value, and the last point of the program parameter is applied
+//!   before the plugin is told what changed: the plugin hears the preset's
+//!   values on frame 0 of that block. A preset change is not placed on the
+//!   frame of its point, and the host learns of the other values at the
+//!   next call that can carry a restart, as with a new latency.
+//! - Loading a preset only writes atomics, so the audio thread does it
+//!   without allocating, locking or panicking.
+//! - Choosing a program always loads it, even the current one, and the
+//!   edits made since are lost, as with any host's program change. The
+//!   parameter reports the preset whose values the plugin holds, or, if
+//!   it holds none, the one chosen last.
+//!
 //! # Telling the host what changed
 //!
 //! `getParameterInfo` always gives a parameter's current display name,
@@ -104,9 +129,12 @@ use manguebyte_midi::MidiMessage;
 use manguebyte_params::{Param, ParamSet};
 use manguebyte_plugin::{
     AudioLayout, AuxOutputs, MidiController, MidiControllers, ParamWatcher, Plugin, PluginKind,
-    Tail, Timing, apply_param_events, load_state, offered_layouts, save_state,
+    Tail, Timing, apply_param_events, apply_preset, current_preset, load_state, offered_layouts,
+    save_state, validate_presets,
 };
-use vst3::Steinberg::Vst::RestartFlags_::{kLatencyChanged, kParamTitlesChanged};
+use vst3::Steinberg::Vst::RestartFlags_::{
+    kLatencyChanged, kParamTitlesChanged, kParamValuesChanged,
+};
 use vst3::Steinberg::Vst::{self as vst, BusDirections_, BusTypes_, MediaTypes_};
 use vst3::Steinberg::{
     self as sb, FUnknown, IBStream, IBStreamTrait, IPluginBaseTrait, TBool, TUID, kInvalidArgument,
@@ -157,6 +185,15 @@ const _: () = {
 /// host which lists parameters by unit keeps them apart from the plugin's
 /// own.
 const MIDI_UNIT: vst::UnitID = 1;
+
+/// A plugin with factory presets ([`Plugin::PRESETS`]) shows them to the host
+/// as one program list under the root unit, with a parameter that selects
+/// the program (flagged `kIsProgramChange`), as VST 3 hosts expect. Its id is
+/// the one after the controllers' ids, which no plugin parameter may use.
+const PROGRAM_PARAM_ID: u32 = MIDI_PARAM_BASE + MIDI_PARAM_SPAN;
+
+/// The id of the program list, which the root unit names.
+const PROGRAM_LIST_ID: vst::ProgramListID = 0;
 
 /// Runs `work`, turning a panic into `fallback`.
 ///
@@ -374,6 +411,13 @@ pub(crate) struct Controls {
     /// Set by the audio thread when the plugin's latency moved, until the
     /// main thread has told the host (`kLatencyChanged`).
     latency_untold: AtomicBool,
+    /// The preset the host selected last, by index; what the program
+    /// parameter reports when the values match no preset.
+    program: AtomicUsize,
+    /// Set when a preset was loaded, by either thread, until the main
+    /// thread has told the host to read every value again
+    /// (`kParamValuesChanged`).
+    values_untold: AtomicBool,
 }
 
 impl Controls {
@@ -417,6 +461,9 @@ impl Controls {
         }
         if self.latency_untold.swap(false, Ordering::Acquire) {
             flags |= kLatencyChanged as i32;
+        }
+        if self.values_untold.swap(false, Ordering::Acquire) {
+            flags |= kParamValuesChanged as i32;
         }
         flags
     }
@@ -507,6 +554,7 @@ impl<P: Plugin> Component<P> {
         let plugin = P::new();
         let params = plugin.params();
         params.validate().ok()?;
+        validate_presets::<P>(&params).ok()?;
         // Once, right after the parameters, as the editor contract says.
         let spec = plugin.editor();
 
@@ -517,7 +565,7 @@ impl<P: Plugin> Component<P> {
         let clash = seen.windows(2).any(|pair| pair[0] == pair[1]);
         let in_midi_range = seen
             .iter()
-            .any(|&id| (MIDI_PARAM_BASE..MIDI_PARAM_BASE + MIDI_PARAM_SPAN).contains(&id));
+            .any(|&id| (MIDI_PARAM_BASE..=PROGRAM_PARAM_ID).contains(&id));
         if clash || in_midi_range {
             return None;
         }
@@ -529,6 +577,8 @@ impl<P: Plugin> Component<P> {
         let controls = Arc::new(Controls {
             labels_told: AtomicU64::new(shared.labels_version()),
             latency_untold: AtomicBool::new(false),
+            program: AtomicUsize::new(0),
+            values_untold: AtomicBool::new(false),
             params: shared,
             ids,
             shown,
@@ -674,6 +724,97 @@ impl<P: Plugin> Component<P> {
         MIDI_PARAM_BASE + channel * MIDI_CONTROLLERS + controller.index() as u32
     }
 
+    /// Whether the plugin ships factory presets, and so has a program list
+    /// and the parameter that selects from it.
+    const HAS_PRESETS: bool = !P::PRESETS.is_empty();
+
+    /// The preset a normalized value of the program parameter stands for:
+    /// `round(value * (count - 1))`, clamped to the list.
+    fn program_index(normalized: f64) -> usize {
+        let last = P::PRESETS.len().saturating_sub(1);
+        if normalized.is_nan() {
+            return 0;
+        }
+        ((normalized.clamp(0.0, 1.0) * last as f64).round() as usize).min(last)
+    }
+
+    /// The normalized value of the program parameter for preset `index`.
+    fn program_normalized(index: usize) -> f64 {
+        let last = P::PRESETS.len().saturating_sub(1);
+        if last == 0 {
+            0.0
+        } else {
+            (index.min(last) as f64 / last as f64).clamp(0.0, 1.0)
+        }
+    }
+
+    /// Loads preset `index`, as a person choosing it would: every parameter
+    /// is written (an atomic each), the controller reports the new values,
+    /// and the host is to be told to read them. Real-time safe: nothing is
+    /// allocated, locked or waited for, so the audio thread may call it.
+    /// Does nothing for an index the plugin has no preset for.
+    fn load_program(&self, index: usize) {
+        if apply_preset::<P>(&self.params, index).is_ok() {
+            self.controls.program.store(index, Ordering::Relaxed);
+            self.controls.show_current_values();
+            self.controls.values_untold.store(true, Ordering::Release);
+        }
+    }
+
+    /// What the program parameter reports: the preset whose values the
+    /// plugin holds now, or if it holds none (it was edited since), the one
+    /// the host selected last.
+    fn program_now(&self) -> usize {
+        current_preset::<P>(&self.params)
+            .unwrap_or_else(|| self.controls.program.load(Ordering::Relaxed))
+    }
+
+    /// Before a block, and in a call with no audio: loads the preset the
+    /// host selected, if its parameter changes carry a point for the
+    /// program parameter. The last point wins, since each replaces the one
+    /// before. It is done before the plugin is told what changed, so that
+    /// the plugin hears the new values as events on frame 0 of this block:
+    /// a preset change is not placed on the frame of its point.
+    ///
+    /// # Safety
+    ///
+    /// The pointers in `data` must be valid for the duration of the call,
+    /// or null.
+    unsafe fn select_program(&self, data: &vst::ProcessData) {
+        use vst::{IParamValueQueueTrait, IParameterChangesTrait};
+
+        if !Self::HAS_PRESETS {
+            return;
+        }
+        // SAFETY: the host's object, valid for this call, or null.
+        let Some(changes) = (unsafe { ComRef::from_raw(data.inputParameterChanges) }) else {
+            return;
+        };
+        let mut chosen = None;
+        // SAFETY: calls on the host's own object, with indices below the
+        // counts it just reported and out-pointers to our locals.
+        unsafe {
+            for index in 0..changes.getParameterCount() {
+                let Some(queue) = ComRef::from_raw(changes.getParameterData(index)) else {
+                    continue;
+                };
+                if queue.getParameterId() != PROGRAM_PARAM_ID {
+                    continue;
+                }
+                for point in 0..queue.getPointCount() {
+                    let (mut offset, mut value) = (0i32, 0f64);
+                    if queue.getPoint(point, &mut offset, &mut value) == kResultOk {
+                        chosen = Some(Self::program_index(value));
+                    }
+                }
+            }
+        }
+        if let Some(index) = chosen {
+            self.controls.program.store(index, Ordering::Relaxed);
+            self.load_program(index);
+        }
+    }
+
     /// The channel and controller of the hidden parameter `id`, if the
     /// plugin has one with that id.
     fn midi_param(id: u32) -> Option<(u8, MidiController)> {
@@ -794,6 +935,8 @@ impl<P: Plugin> Component<P> {
         use vst::{IEventListTrait, IParamValueQueueTrait, IParameterChangesTrait};
 
         let params: &dyn ParamSet = &*self.params;
+        // SAFETY: the pointers in `data` are valid for this call, or null.
+        unsafe { self.select_program(data) };
         audio.events.clear();
         let mut announced = 0;
         if has_audio {
@@ -1723,7 +1866,8 @@ impl<P: Plugin> vst::IEditControllerTrait for Component<P> {
     }
 
     unsafe fn getParameterCount(&self) -> i32 {
-        (self.controls.ids.len() as u32 + Self::midi_param_count()) as i32
+        (self.controls.ids.len() as u32 + Self::midi_param_count() + u32::from(Self::HAS_PRESETS))
+            as i32
     }
 
     unsafe fn getParameterInfo(&self, index: i32, info: *mut vst::ParameterInfo) -> tresult {
@@ -1761,10 +1905,27 @@ impl<P: Plugin> vst::IEditControllerTrait for Component<P> {
             return kResultOk;
         }
 
+        // The one that selects a program, after the hidden ones.
+        let beyond = index - self.controls.ids.len();
+        if Self::HAS_PRESETS && beyond == Self::midi_param_count() as usize {
+            info.id = PROGRAM_PARAM_ID;
+            copy_wide("Program", &mut info.title);
+            copy_wide("Prog", &mut info.shortTitle);
+            copy_wide("", &mut info.units);
+            // A list of one has no step to make: two steps are the least a
+            // list may have, and both mean the one preset.
+            info.stepCount = P::PRESETS
+                .len()
+                .saturating_sub(1)
+                .clamp(1, i32::MAX as usize) as i32;
+            info.defaultNormalizedValue = 0.0;
+            info.unitId = vst::kRootUnitId;
+            info.flags = (flags::kIsProgramChange | flags::kIsList) as i32;
+            return kResultOk;
+        }
+
         // The hidden parameters that carry MIDI controllers.
-        let Some((channel, controller)) = u32::try_from(index - self.controls.ids.len())
-            .ok()
-            .and_then(Self::midi_param_at)
+        let Some((channel, controller)) = u32::try_from(beyond).ok().and_then(Self::midi_param_at)
         else {
             return kInvalidArgument;
         };
@@ -1791,6 +1952,14 @@ impl<P: Plugin> vst::IEditControllerTrait for Component<P> {
         string: *mut vst::String128,
     ) -> tresult {
         guard(kResultFalse, || {
+            if Self::HAS_PRESETS && id == PROGRAM_PARAM_ID {
+                // SAFETY: a buffer the host owns, or null.
+                let Some(out) = (unsafe { string.as_mut() }) else {
+                    return kInvalidArgument;
+                };
+                copy_wide(P::PRESETS[Self::program_index(value)].name, out);
+                return kResultOk;
+            }
             // SAFETY: a buffer the host owns, or null.
             let (Some(param), Some(out)) = (self.param(id), unsafe { string.as_mut() }) else {
                 return kInvalidArgument;
@@ -1807,6 +1976,21 @@ impl<P: Plugin> vst::IEditControllerTrait for Component<P> {
         value: *mut f64,
     ) -> tresult {
         guard(kResultFalse, || {
+            if Self::HAS_PRESETS && id == PROGRAM_PARAM_ID {
+                // SAFETY: the host passes a zero-terminated string, or null.
+                let Some(text) = (unsafe { read_wide(string) }) else {
+                    return kInvalidArgument;
+                };
+                let Some(index) = P::PRESETS.iter().position(|preset| preset.name == text) else {
+                    return kResultFalse;
+                };
+                if value.is_null() {
+                    return kInvalidArgument;
+                }
+                // SAFETY: a non-null pointer to a value the host owns.
+                unsafe { *value = Self::program_normalized(index) };
+                return kResultOk;
+            }
             // SAFETY: the host passes a zero-terminated string, or null.
             let (Some(param), Some(text)) = (self.param(id), unsafe { read_wide(string) }) else {
                 return kInvalidArgument;
@@ -1824,16 +2008,30 @@ impl<P: Plugin> vst::IEditControllerTrait for Component<P> {
     }
 
     unsafe fn normalizedParamToPlain(&self, id: u32, value: f64) -> f64 {
+        if Self::HAS_PRESETS && id == PROGRAM_PARAM_ID {
+            return Self::program_index(value) as f64;
+        }
         self.param(id)
             .map_or(value, |param| param.normalized_to_plain(value))
     }
 
     unsafe fn plainParamToNormalized(&self, id: u32, plain: f64) -> f64 {
+        if Self::HAS_PRESETS && id == PROGRAM_PARAM_ID {
+            let index = if plain.is_nan() {
+                0.0
+            } else {
+                plain.round().max(0.0)
+            };
+            return Self::program_normalized(index as usize);
+        }
         self.param(id)
             .map_or(plain, |param| param.plain_to_normalized(plain))
     }
 
     unsafe fn getParamNormalized(&self, id: u32) -> f64 {
+        if Self::HAS_PRESETS && id == PROGRAM_PARAM_ID {
+            return Self::program_normalized(self.program_now());
+        }
         match self.index_of(id) {
             Some(index) => self.controls.shown[index].load(Ordering::Relaxed),
             // A controller parameter has no stored value. Pitch bend rests
@@ -1848,6 +2046,21 @@ impl<P: Plugin> vst::IEditControllerTrait for Component<P> {
     unsafe fn setParamNormalized(&self, id: u32, value: f64) -> tresult {
         if value.is_nan() {
             return kInvalidArgument;
+        }
+        if Self::HAS_PRESETS && id == PROGRAM_PARAM_ID {
+            return guard(kResultFalse, || {
+                let index = Self::program_index(value);
+                self.controls.program.store(index, Ordering::Relaxed);
+                // While blocks run, the same choice arrives in `process`, as
+                // the host's point, and loads the preset there; while they
+                // do not, it is loaded at once, and the host is told to read
+                // every value again.
+                if !self.controls.running.load(Ordering::Relaxed) {
+                    self.load_program(index);
+                    self.tell_host();
+                }
+                kResultOk
+            });
         }
         let Some(index) = self.index_of(id) else {
             // Controller moves reach the plugin through `process`.
@@ -2088,46 +2301,82 @@ impl<P: Plugin> vst::IUnitInfoTrait for Component<P> {
         let (Some(info), true) = (unsafe { info.as_mut() }, (0..count).contains(&index)) else {
             return kInvalidArgument;
         };
+        info.programListId = vst::kNoProgramListId;
         if index == 0 {
             info.id = vst::kRootUnitId;
             info.parentUnitId = vst::kNoParentUnitId;
             copy_wide("Root", &mut info.name);
+            if Self::HAS_PRESETS {
+                info.programListId = PROGRAM_LIST_ID;
+            }
         } else {
             info.id = MIDI_UNIT;
             info.parentUnitId = vst::kRootUnitId;
             copy_wide("MIDI Controllers", &mut info.name);
         }
-        info.programListId = vst::kNoProgramListId;
         kResultOk
     }
 
-    // There are no program lists: presets are the host's, through state.
+    // The factory presets, if the plugin has any, are one program list, the
+    // root unit's. Presets are only values, so a program has no attributes
+    // and no pitch names, and its data is not offered apart from the state.
 
     unsafe fn getProgramListCount(&self) -> i32 {
-        0
+        i32::from(Self::HAS_PRESETS)
     }
 
-    unsafe fn getProgramListInfo(&self, _index: i32, _info: *mut vst::ProgramListInfo) -> tresult {
-        kInvalidArgument
+    unsafe fn getProgramListInfo(&self, index: i32, info: *mut vst::ProgramListInfo) -> tresult {
+        // SAFETY: a struct the host owns, or null.
+        let (Some(info), true) = (unsafe { info.as_mut() }, Self::HAS_PRESETS && index == 0) else {
+            return kInvalidArgument;
+        };
+        info.id = PROGRAM_LIST_ID;
+        copy_wide("Factory presets", &mut info.name);
+        info.programCount = P::PRESETS.len().min(i32::MAX as usize) as i32;
+        kResultOk
     }
 
     unsafe fn getProgramName(
         &self,
-        _list: vst::ProgramListID,
-        _program: i32,
-        _name: *mut vst::String128,
+        list: vst::ProgramListID,
+        program: i32,
+        name: *mut vst::String128,
     ) -> tresult {
-        kInvalidArgument
+        guard(kResultFalse, || {
+            // SAFETY: a buffer the host owns, or null.
+            let (Some(out), true) = (unsafe { name.as_mut() }, list == PROGRAM_LIST_ID) else {
+                return kInvalidArgument;
+            };
+            let preset = usize::try_from(program)
+                .ok()
+                .and_then(|program| P::PRESETS.get(program));
+            match preset {
+                Some(preset) => {
+                    copy_wide(preset.name, out);
+                    kResultOk
+                }
+                None => kInvalidArgument,
+            }
+        })
     }
 
     unsafe fn getProgramInfo(
         &self,
-        _list: vst::ProgramListID,
-        _program: i32,
+        list: vst::ProgramListID,
+        program: i32,
         _attribute: vst::CString,
         _value: *mut vst::String128,
     ) -> tresult {
-        kInvalidArgument
+        let known = Self::HAS_PRESETS
+            && list == PROGRAM_LIST_ID
+            && usize::try_from(program).is_ok_and(|program| program < P::PRESETS.len());
+        // A preset has no attributes; a program that does not exist is an
+        // error.
+        if known {
+            kResultFalse
+        } else {
+            kInvalidArgument
+        }
     }
 
     unsafe fn hasProgramPitchNames(&self, _list: vst::ProgramListID, _program: i32) -> tresult {

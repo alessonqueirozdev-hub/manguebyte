@@ -99,6 +99,7 @@ pub mod editor;
 mod harness;
 mod identity;
 pub mod output;
+mod presets;
 mod state;
 mod timing;
 
@@ -116,6 +117,7 @@ use editor::EditorSpec;
 pub use harness::Harness;
 pub use identity::{is_valid_id, library_path, plugin_info, set_library_path};
 use output::OutputBuffer;
+pub use presets::{Preset, PresetError, apply_preset, current_preset, validate_presets};
 pub use state::{StateError, load_state, save_state};
 pub use timing::{Timing, TimingChanges};
 
@@ -812,6 +814,18 @@ pub trait Plugin: Send + 'static {
     /// - **The standalone runner**: each bus on device channels of its own,
     ///   by default the ones after the main output's.
     const AUX_OUTPUTS: &'static [AuxOutput] = &[];
+
+    /// The factory presets the plugin ships, in the order hosts list them.
+    /// None unless overridden.
+    ///
+    /// Each is a set of parameter values ([`Preset`]). Every format shows
+    /// them the way it has: a CLAP preset-discovery factory and the
+    /// `preset-load` extension, a VST 3 program list with a program-change
+    /// parameter, Audio Unit factory presets, LV2 `pset:Preset` resources in
+    /// the bundle, and the standalone runner's `load_preset`. Loading one
+    /// writes the parameters, so a host that saves state afterwards saves
+    /// the preset's values with the rest (ADR 0034).
+    const PRESETS: &'static [Preset] = &[];
 
     /// How many frames late the output is compared with the input.
     ///

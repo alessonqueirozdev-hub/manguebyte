@@ -12,7 +12,7 @@ use manguebyte_dsp::timeline::{TempoMap, TimeSignature, TransportClock};
 use manguebyte_midi::MidiMessage;
 use manguebyte_params::ParamSet;
 use manguebyte_plugin::output::{OutputBuffer, OutputProtocol, OutputTranslator};
-use manguebyte_plugin::{AuxOutputs, ParamWatcher, Plugin};
+use manguebyte_plugin::{AuxOutputs, ParamWatcher, Plugin, validate_presets};
 
 /// Most events delivered to the plugin in one block.
 const EVENTS_PER_BLOCK: usize = 2_048;
@@ -177,6 +177,7 @@ impl<P: Plugin> Engine<P> {
         let mut plugin = P::new();
         let params = plugin.params();
         params.validate().map_err(|error| error.to_string())?;
+        validate_presets::<P>(&*params).map_err(|error| error.to_string())?;
         let map = TempoMap::new(tempo_bpm, TimeSignature::FOUR_FOUR).unwrap_or_default();
         let mut clock = TransportClock::new(map, sample_rate);
         clock.play();

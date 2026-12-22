@@ -20,7 +20,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_char, c_void};
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::{assert_eq, ptr};
 
@@ -30,7 +30,7 @@ use manguebyte_dsp::{ProcessContext, ProcessSpec, Processor, Synth, Voice, split
 use manguebyte_midi::MidiMessage;
 use manguebyte_params::{BoolParam, ChoiceParam, FloatParam, FloatRange, Param, param_set};
 use manguebyte_plugin::{
-    AudioLayout, MidiController, MidiControllers, Plugin, PluginInfo, PluginKind,
+    AudioLayout, MidiController, MidiControllers, Plugin, PluginInfo, PluginKind, Preset,
 };
 use manguebyte_vst3::vst3::Steinberg::Vst::{
     self as vst, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentTrait,
@@ -3373,4 +3373,485 @@ fn within_a_frame_the_value_comes_before_the_notes() {
         .filter(|seen| seen / 10 == 10)
         .collect();
     assert_eq!(seen, [101, 102, 103], "value, note on, note off");
+}
+
+// --- Factory presets as a program list ------------------------------------
+
+struct BankParams {
+    cutoff: FloatParam,
+    mix: FloatParam,
+}
+param_set!(BankParams { cutoff, mix });
+
+const CUTOFF: ParamId = ParamId::from_name("cutoff");
+const MIX: ParamId = ParamId::from_name("mix");
+
+/// The id of the program parameter: the one after the MIDI controllers'.
+const PROGRAM: u32 = MIDI_BASE + 130 * 16;
+
+static BANK_PARAMS: Mutex<Option<Arc<BankParams>>> = Mutex::new(None);
+/// Bits of the last value of each parameter the plugin was told of, and the
+/// frame it was told on; `NOT_SEEN` for none. Atomics, so that the plugin
+/// does not use the heap while it notes them.
+const NOT_SEEN: u64 = u64::MAX;
+static CUTOFF_SEEN: AtomicU64 = AtomicU64::new(NOT_SEEN);
+static CUTOFF_AT: AtomicU32 = AtomicU32::new(0);
+static MIX_SEEN: AtomicU64 = AtomicU64::new(NOT_SEEN);
+static MIX_AT: AtomicU32 = AtomicU32::new(0);
+/// The plugins above share globals.
+static BANK: Mutex<()> = Mutex::new(());
+
+fn bank_params() -> Arc<BankParams> {
+    BANK_PARAMS.lock().unwrap().clone().unwrap()
+}
+
+fn bank_params_new() -> BankParams {
+    BankParams {
+        cutoff: FloatParam::new("cutoff", "Cutoff", FloatRange::linear(0.0, 1_000.0), 100.0),
+        mix: FloatParam::new("mix", "Mix", FloatRange::linear(0.0, 1.0), 0.5),
+    }
+}
+
+/// An effect with three factory presets.
+struct Bank {
+    params: Arc<BankParams>,
+}
+
+impl Plugin for Bank {
+    const INFO: PluginInfo = PluginInfo {
+        id: "org.manguebyte.test.bank",
+        name: "Bank",
+        vendor: "Manguebyte",
+        version: "0.1.0",
+        description: "Has presets",
+        kind: PluginKind::Effect,
+    };
+    const LAYOUT: AudioLayout = AudioLayout::STEREO_EFFECT;
+    const PRESETS: &'static [Preset] = &[
+        Preset::new("Init", &[]),
+        Preset::new("Bright", &[("cutoff", 800.0)]),
+        Preset::new("Dark pad", &[("cutoff", 200.0), ("mix", 0.9)]),
+    ];
+    type Params = BankParams;
+
+    fn new() -> Self {
+        let params = Arc::new(bank_params_new());
+        *BANK_PARAMS.lock().unwrap() = Some(Arc::clone(&params));
+        Self { params }
+    }
+    fn params(&self) -> Arc<BankParams> {
+        Arc::clone(&self.params)
+    }
+    fn prepare(&mut self, _: &ProcessSpec) {}
+    fn process(&mut self, _: &mut AudioBuffer<f32>, context: &ProcessContext<'_, f32>) {
+        for event in context.events.iter() {
+            if let EventKind::ParamValue { param, value } = event.kind {
+                if param == CUTOFF {
+                    CUTOFF_SEEN.store(value.to_bits(), Ordering::Relaxed);
+                    CUTOFF_AT.store(event.offset, Ordering::Relaxed);
+                } else if param == MIX {
+                    MIX_SEEN.store(value.to_bits(), Ordering::Relaxed);
+                    MIX_AT.store(event.offset, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+}
+
+/// A single preset, so a list of one.
+struct Single {
+    params: Arc<BankParams>,
+}
+
+impl Plugin for Single {
+    const INFO: PluginInfo = PluginInfo {
+        id: "org.manguebyte.test.single",
+        name: "Single",
+        vendor: "Manguebyte",
+        version: "0.1.0",
+        description: "Has one preset",
+        kind: PluginKind::Effect,
+    };
+    const LAYOUT: AudioLayout = AudioLayout::STEREO_EFFECT;
+    const PRESETS: &'static [Preset] = &[Preset::new("Only", &[("mix", 1.0)])];
+    type Params = BankParams;
+
+    fn new() -> Self {
+        Self {
+            params: Arc::new(bank_params_new()),
+        }
+    }
+    fn params(&self) -> Arc<BankParams> {
+        Arc::clone(&self.params)
+    }
+    fn prepare(&mut self, _: &ProcessSpec) {}
+    fn process(&mut self, _: &mut AudioBuffer<f32>, _: &ProcessContext<'_, f32>) {}
+}
+
+/// A plugin whose preset names a parameter it does not have.
+struct BadBank;
+
+impl Plugin for BadBank {
+    const INFO: PluginInfo = PluginInfo {
+        id: "org.manguebyte.test.badbank",
+        name: "Bad bank",
+        vendor: "Manguebyte",
+        version: "0.1.0",
+        description: "Has a wrong preset",
+        kind: PluginKind::Effect,
+    };
+    const LAYOUT: AudioLayout = AudioLayout::STEREO_EFFECT;
+    const PRESETS: &'static [Preset] = &[Preset::new("Wrong", &[("nothing", 1.0)])];
+    type Params = BankParams;
+
+    fn new() -> Self {
+        Self
+    }
+    fn params(&self) -> Arc<BankParams> {
+        Arc::new(bank_params_new())
+    }
+    fn prepare(&mut self, _: &ProcessSpec) {}
+    fn process(&mut self, _: &mut AudioBuffer<f32>, _: &ProcessContext<'_, f32>) {}
+}
+
+/// A `Bank` host with its handler, not yet activated (blocks are not
+/// running), and the lock that keeps the other `Bank` tests away.
+fn bank_host() -> (
+    std::sync::MutexGuard<'static, ()>,
+    Host,
+    ComWrapper<Restarts>,
+) {
+    let guard = BANK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let host = Host::new::<Bank>(plugin_factory::<Bank>());
+    let handler = Restarts::give_to(&host);
+    CUTOFF_SEEN.store(NOT_SEEN, Ordering::Relaxed);
+    MIX_SEEN.store(NOT_SEEN, Ordering::Relaxed);
+    (guard, host, handler)
+}
+
+fn seen(slot: &AtomicU64) -> Option<f64> {
+    let bits = slot.load(Ordering::Relaxed);
+    (bits != NOT_SEEN).then(|| f64::from_bits(bits))
+}
+
+const VALUES_CHANGED: i32 = vst::RestartFlags_::kParamValuesChanged as i32;
+
+#[test]
+fn presets_are_one_program_list_under_the_root_unit() {
+    let (_guard, host, _handler) = bank_host();
+    let units: ComPtr<IUnitInfo> = host.component.cast().unwrap();
+    unsafe {
+        assert_eq!(units.getUnitCount(), 1, "an effect has only the root");
+        let mut root: vst::UnitInfo = std::mem::zeroed();
+        assert_eq!(units.getUnitInfo(0, &mut root), kResultOk);
+        assert_eq!(root.id, vst::kRootUnitId);
+        assert_eq!(root.parentUnitId, vst::kNoParentUnitId);
+        assert_eq!(wide(&root.name), "Root");
+        assert_ne!(root.programListId, vst::kNoProgramListId);
+
+        assert_eq!(units.getProgramListCount(), 1);
+        let mut list: vst::ProgramListInfo = std::mem::zeroed();
+        assert_eq!(units.getProgramListInfo(0, &mut list), kResultOk);
+        assert_eq!(list.id, root.programListId);
+        assert_eq!(wide(&list.name), "Factory presets");
+        assert_eq!(list.programCount, 3);
+        assert_eq!(units.getProgramListInfo(1, &mut list), kInvalidArgument);
+        assert_eq!(units.getProgramListInfo(-1, &mut list), kInvalidArgument);
+
+        let names = ["Init", "Bright", "Dark pad"];
+        for (index, name) in names.iter().enumerate() {
+            let mut text = [0u16; 128];
+            assert_eq!(
+                units.getProgramName(list.id, index as i32, &mut text),
+                kResultOk
+            );
+            assert_eq!(wide(&text), *name);
+            // A preset is only values: no attributes, no pitch names.
+            assert_eq!(
+                units.getProgramInfo(list.id, index as i32, c"Name".as_ptr(), &mut text),
+                kResultFalse
+            );
+            assert_eq!(
+                units.hasProgramPitchNames(list.id, index as i32),
+                kResultFalse
+            );
+        }
+        let mut text = [0u16; 128];
+        assert_eq!(
+            units.getProgramName(list.id, 3, &mut text),
+            kInvalidArgument
+        );
+        assert_eq!(
+            units.getProgramName(list.id, -1, &mut text),
+            kInvalidArgument
+        );
+        assert_eq!(
+            units.getProgramName(list.id + 1, 0, &mut text),
+            kInvalidArgument
+        );
+        assert_eq!(
+            units.getProgramInfo(list.id, 3, c"Name".as_ptr(), &mut text),
+            kInvalidArgument
+        );
+
+        assert_eq!(units.getSelectedUnit(), vst::kRootUnitId);
+        assert_eq!(units.selectUnit(vst::kRootUnitId), kResultOk);
+        assert_eq!(
+            units.getUnitByBus(AUDIO as _, INPUT as _, 0, 0, &mut root.id),
+            kResultFalse
+        );
+    }
+}
+
+#[test]
+fn the_program_parameter_selects_a_preset_by_position() {
+    use vst::ParameterInfo_::ParameterFlags_ as flags;
+    let (_guard, host, _handler) = bank_host();
+    unsafe { assert_eq!(host.controller.getParameterCount(), 3) };
+    let units: ComPtr<IUnitInfo> = host.component.cast().unwrap();
+
+    let program = host.param_info(2).unwrap();
+    assert_eq!(program.id, PROGRAM);
+    assert_eq!(wide(&program.title), "Program");
+    assert_eq!(program.stepCount, 2);
+    assert_eq!(program.defaultNormalizedValue, 0.0);
+    assert_eq!(
+        program.flags,
+        (flags::kIsProgramChange | flags::kIsList) as i32
+    );
+    assert_eq!(program.unitId, vst::kRootUnitId);
+    assert!(host.param_info(3).is_none());
+    // The plugin's own parameters come first and are as they were.
+    assert_eq!(host.param_info(0).unwrap().id, param_id(CUTOFF));
+    assert_eq!(host.param_info(1).unwrap().id, param_id(MIX));
+
+    for (value, name) in [(0.0, "Init"), (0.5, "Bright"), (1.0, "Dark pad")] {
+        assert_eq!(host.param_text(PROGRAM, value).unwrap(), name);
+        assert_eq!(host.param_from_text(PROGRAM, name), Some(value));
+    }
+    // Between steps, the nearest preset.
+    assert_eq!(host.param_text(PROGRAM, 0.3).unwrap(), "Bright");
+    assert_eq!(host.param_text(PROGRAM, 7.0).unwrap(), "Dark pad");
+    assert_eq!(host.param_from_text(PROGRAM, "No such preset"), None);
+    unsafe {
+        assert_eq!(host.controller.normalizedParamToPlain(PROGRAM, 1.0), 2.0);
+        assert_eq!(host.controller.normalizedParamToPlain(PROGRAM, 0.5), 1.0);
+        assert_eq!(host.controller.plainParamToNormalized(PROGRAM, 2.0), 1.0);
+        assert_eq!(host.controller.plainParamToNormalized(PROGRAM, 1.0), 0.5);
+        assert_eq!(host.controller.getParamNormalized(PROGRAM), 0.0, "Init");
+        // The unit's list names the parameter's unit as the one it is in.
+        let mut root: vst::UnitInfo = std::mem::zeroed();
+        assert_eq!(units.getUnitInfo(0, &mut root), kResultOk);
+        assert_eq!(root.id, program.unitId);
+    }
+}
+
+#[test]
+fn choosing_a_program_while_stopped_loads_it_and_the_controller_reports_it() {
+    let (_guard, host, handler) = bank_host();
+    let params = bank_params();
+    params.mix.set(0.2);
+    unsafe {
+        assert_eq!(host.controller.setParamNormalized(PROGRAM, 0.5), kResultOk);
+        assert_eq!(params.cutoff.value(), 800.0);
+        assert_eq!(params.mix.value(), 0.5, "unnamed values return to default");
+        assert_eq!(host.controller.getParamNormalized(PROGRAM), 0.5);
+        // The controller reports what the preset set, and the host is told
+        // to read every value again.
+        assert_eq!(host.controller.getParamNormalized(param_id(CUTOFF)), 0.8);
+        assert_eq!(host.controller.getParamNormalized(param_id(MIX)), 0.5);
+        let restarts = handler.take();
+        assert!(
+            restarts.iter().any(|flags| flags & VALUES_CHANGED != 0),
+            "restarts: {restarts:?}"
+        );
+
+        assert_eq!(host.controller.setParamNormalized(PROGRAM, 1.0), kResultOk);
+        assert_eq!(params.cutoff.value(), 200.0);
+        assert_eq!(params.mix.value(), 0.9);
+        assert_eq!(
+            host.controller.getParamNormalized(param_id(MIX)),
+            f64::from(0.9f32)
+        );
+        assert_eq!(host.controller.getParamNormalized(PROGRAM), 1.0);
+        assert_eq!(handler.take().len(), 1);
+
+        assert_eq!(
+            host.controller.setParamNormalized(PROGRAM, f64::NAN),
+            kInvalidArgument
+        );
+        assert_eq!(params.cutoff.value(), 200.0, "a refused value changed it");
+    }
+
+    // The saved state is the ordinary one, and holds the preset's values.
+    let saved = host.save().unwrap();
+    params.cutoff.set(5.0);
+    assert_eq!(host.load(&saved), kResultOk);
+    assert_eq!(params.cutoff.value(), 200.0);
+    unsafe { assert_eq!(host.controller.getParamNormalized(PROGRAM), 1.0) };
+
+    // The plugin hears the change as events on its first block.
+    host.activate(48_000.0, 64);
+    let processed = host.process(&mut stereo(0.0, 64), 64, None, vec![], vec![], None);
+    assert_eq!(processed.heap_calls, 0);
+    assert_eq!(seen(&CUTOFF_SEEN), Some(200.0));
+    assert_eq!(CUTOFF_AT.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn the_program_parameter_follows_the_values_and_remembers_edits() {
+    let (_guard, host, _handler) = bank_host();
+    let params = bank_params();
+    unsafe {
+        assert_eq!(host.controller.setParamNormalized(PROGRAM, 1.0), kResultOk);
+        // Edited since: it matches no preset, and reports the last chosen.
+        params.cutoff.set(333.0);
+        assert_eq!(host.controller.getParamNormalized(PROGRAM), 1.0);
+        // Set by something else to the values of another preset: that one.
+        params.cutoff.set(800.0);
+        params.mix.set(0.5);
+        assert_eq!(host.controller.getParamNormalized(PROGRAM), 0.5);
+    }
+}
+
+#[test]
+fn a_program_chosen_in_a_block_is_heard_as_values_on_its_frame_zero() {
+    let (_guard, host, handler) = bank_host();
+    host.activate(48_000.0, 64);
+    let params = bank_params();
+    params.mix.set(0.2);
+    // See that the plugin knows the values it starts with.
+    host.process(&mut stereo(0.0, 64), 64, None, vec![], vec![], None);
+    CUTOFF_SEEN.store(NOT_SEEN, Ordering::Relaxed);
+    MIX_SEEN.store(NOT_SEEN, Ordering::Relaxed);
+    handler.take();
+
+    // While blocks run, the host's choice is applied by the block that
+    // carries it, not by the controller call.
+    unsafe { assert_eq!(host.controller.setParamNormalized(PROGRAM, 0.5), kResultOk) };
+    assert_eq!(params.cutoff.value(), 100.0);
+
+    // The last point wins; the plugin hears the result on frame 0, whatever
+    // frame the point was on.
+    let processed = host.process(
+        &mut stereo(0.0, 64),
+        64,
+        None,
+        vec![(PROGRAM, vec![(5, 1.0), (20, 0.5)])],
+        vec![],
+        None,
+    );
+    assert_eq!(processed.status, kResultOk);
+    assert_eq!(processed.heap_calls, 0, "process used the heap");
+    assert_eq!(params.cutoff.value(), 800.0);
+    assert_eq!(params.mix.value(), 0.5);
+    assert_eq!(seen(&CUTOFF_SEEN), Some(800.0));
+    assert_eq!(CUTOFF_AT.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        seen(&MIX_SEEN),
+        Some(0.5),
+        "an unnamed value went to default"
+    );
+    assert_eq!(MIX_AT.load(Ordering::Relaxed), 0);
+
+    // The controller shows them, and the host is told at the next call it
+    // makes that can carry it.
+    unsafe {
+        assert_eq!(host.controller.getParamNormalized(param_id(CUTOFF)), 0.8);
+        assert_eq!(host.controller.getParamNormalized(PROGRAM), 0.5);
+    }
+    assert!(handler.take().is_empty());
+    host.main_thread_call();
+    let restarts = handler.take();
+    assert!(
+        restarts.iter().any(|flags| flags & VALUES_CHANGED != 0),
+        "restarts: {restarts:?}"
+    );
+
+    // Another parameter's point in the same block is applied after it.
+    let processed = host.process(
+        &mut stereo(0.0, 64),
+        64,
+        None,
+        vec![
+            (PROGRAM, vec![(0, 1.0)]),
+            (param_id(CUTOFF), vec![(30, 0.5)]),
+        ],
+        vec![],
+        None,
+    );
+    assert_eq!(processed.heap_calls, 0);
+    assert_eq!(params.cutoff.value(), 500.0);
+    assert_eq!(params.mix.value(), 0.9);
+    assert_eq!(seen(&MIX_SEEN), Some(f64::from(0.9f32)));
+}
+
+#[test]
+fn a_program_chosen_in_a_block_with_no_audio_is_loaded_for_the_next() {
+    let (_guard, host, _handler) = bank_host();
+    host.activate(48_000.0, 64);
+    let params = bank_params();
+    host.process(&mut stereo(0.0, 64), 64, None, vec![], vec![], None);
+    let processed = host.process(
+        &mut stereo(0.0, 0),
+        0,
+        None,
+        vec![(PROGRAM, vec![(0, 1.0)])],
+        vec![],
+        None,
+    );
+    assert_eq!(processed.status, kResultOk);
+    assert_eq!(params.cutoff.value(), 200.0);
+    host.process(&mut stereo(0.0, 64), 64, None, vec![], vec![], None);
+    assert_eq!(seen(&CUTOFF_SEEN), Some(200.0));
+}
+
+#[test]
+fn a_list_of_one_still_has_two_steps_and_selects_it() {
+    use vst::ParameterInfo_::ParameterFlags_ as flags;
+    let host = Host::new::<Single>(plugin_factory::<Single>());
+    let program = host.param_info(2).unwrap();
+    assert_eq!(program.stepCount, 1, "a list needs at least two steps");
+    assert_ne!(program.flags & flags::kIsProgramChange as i32, 0);
+    assert_eq!(host.param_text(PROGRAM, 0.0).unwrap(), "Only");
+    assert_eq!(host.param_text(PROGRAM, 1.0).unwrap(), "Only");
+    unsafe {
+        assert_eq!(host.controller.setParamNormalized(PROGRAM, 1.0), kResultOk);
+        assert_eq!(host.controller.getParamNormalized(PROGRAM), 0.0);
+    }
+}
+
+#[test]
+fn a_plugin_without_presets_has_no_program_list_and_no_extra_parameter() {
+    let (_guard, host) = level_host();
+    unsafe {
+        assert_eq!(host.controller.getParameterCount(), 3);
+        assert!(host.param_info(3).is_none());
+        let units: ComPtr<IUnitInfo> = host.component.cast().unwrap();
+        assert_eq!(units.getProgramListCount(), 0);
+        let mut root: vst::UnitInfo = std::mem::zeroed();
+        assert_eq!(units.getUnitInfo(0, &mut root), kResultOk);
+        assert_eq!(root.programListId, vst::kNoProgramListId);
+        let mut list: vst::ProgramListInfo = std::mem::zeroed();
+        assert_eq!(units.getProgramListInfo(0, &mut list), kInvalidArgument);
+        // The id a program parameter would have is nothing here.
+        assert_eq!(
+            host.controller.setParamNormalized(PROGRAM, 0.5),
+            kInvalidArgument
+        );
+        assert!(host.param_text(PROGRAM, 0.0).is_none());
+    }
+}
+
+#[test]
+fn a_plugin_whose_preset_names_a_missing_parameter_is_not_created() {
+    let factory = plugin_factory::<BadBank>();
+    unsafe {
+        let factory = ComPtr::<IPluginFactory>::from_raw(factory.cast()).unwrap();
+        let class = class_id(BadBank::INFO.id);
+        let mut object = ptr::null_mut();
+        let result = factory.createInstance(class.as_ptr(), iid::<IComponent>(), &mut object);
+        assert_ne!(result, kResultOk);
+        assert!(object.is_null());
+    }
 }

@@ -3,7 +3,9 @@
 //! An LV2 host learns what a plugin is, and which ports it has, from
 //! Turtle (RDF) files in the plugin's bundle folder, before it loads the
 //! library. [`bundle_files`] writes both: `manifest.ttl`, which names the
-//! plugin and its library, and the plugin's own description.
+//! plugin and its library, and the plugin's own description, and, for a
+//! plugin with factory presets, `presets.ttl`, which gives the value of
+//! every control port for each preset.
 
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -15,6 +17,10 @@ use crate::ports::{PortLayout, PortRole};
 use crate::uri::{percent_encode, plugin_uri};
 
 /// The text files of a plugin's `.lv2` bundle folder, besides its library.
+///
+/// Breaking change: a plugin with factory presets has a third file, so
+/// [`files`](Self::files) returns a `Vec` where it returned an array of two,
+/// and the struct has two more fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleFiles {
     /// The text of `manifest.ttl`.
@@ -25,15 +31,26 @@ pub struct BundleFiles {
     pub plugin_file: String,
     /// The text of the plugin's description.
     pub plugin: String,
+    /// The file name of the presets: `presets.ttl`, or `presets.presets.ttl`
+    /// if the plugin's own file has the first name.
+    pub presets_file: String,
+    /// The text of the presets file, or `None` for a plugin with no
+    /// [`PRESETS`](Plugin::PRESETS) (which then has no such file).
+    pub presets: Option<String>,
 }
 
 impl BundleFiles {
-    /// Each file's name in the bundle folder, with its text.
-    pub fn files(&self) -> [(&str, &str); 2] {
-        [
-            ("manifest.ttl", &self.manifest),
-            (&self.plugin_file, &self.plugin),
-        ]
+    /// Each file's name in the bundle folder, with its text: the manifest,
+    /// the plugin's description, and the presets if the plugin has any.
+    pub fn files(&self) -> Vec<(&str, &str)> {
+        let mut files = vec![
+            ("manifest.ttl", self.manifest.as_str()),
+            (self.plugin_file.as_str(), self.plugin.as_str()),
+        ];
+        if let Some(presets) = &self.presets {
+            files.push((self.presets_file.as_str(), presets.as_str()));
+        }
+        files
     }
 }
 
@@ -48,6 +65,15 @@ impl BundleFiles {
 /// `lv2:scalePoint`s with `lv2:enumeration` only when their text is a name
 /// rather than the number itself, as a choice's is. Any other stepped
 /// parameter gives `pprops:rangeSteps`, the number of values it can take.
+///
+/// A plugin with [`PRESETS`](Plugin::PRESETS) gets a third file, `presets.ttl`
+/// (see [`BundleFiles::presets_file`]), and each preset is announced in the
+/// manifest as a `pset:Preset` named `<plugin URI>#preset<N>`, where `N` is
+/// its index. The file gives each preset a value for every control port: the
+/// ones it names, and the default for the rest, so that loading it gives the
+/// same sound whatever was set before, as [`apply_preset`] does.
+///
+/// [`apply_preset`]: manguebyte_plugin::apply_preset
 ///
 /// The plugin's version becomes `lv2:minorVersion` and `lv2:microVersion`
 /// by a mapping that keeps lv2core's meanings (minor 0 is experimental, odd
@@ -96,10 +122,19 @@ impl BundleFiles {
 /// ```
 pub fn bundle_files<P: Plugin>(binary: &str) -> BundleFiles {
     let plugin_file = plugin_file_name::<P>();
+    let presets_file = if plugin_file == "presets.ttl" {
+        "presets.presets.ttl".to_owned()
+    } else {
+        "presets.ttl".to_owned()
+    };
+    let description = plugin_ttl::<P>();
+    let presets = (!P::PRESETS.is_empty()).then(|| presets_ttl::<P>(&description.param_symbols));
     BundleFiles {
-        manifest: manifest_ttl::<P>(binary, &plugin_file),
-        plugin: plugin_ttl::<P>(),
+        manifest: manifest_ttl::<P>(binary, &plugin_file, &presets_file),
+        plugin: description.text,
         plugin_file,
+        presets_file,
+        presets,
     }
 }
 
@@ -119,19 +154,99 @@ fn plugin_file_name<P: Plugin>() -> String {
     name
 }
 
-fn manifest_ttl<P: Plugin>(binary: &str, plugin_file: &str) -> String {
-    format!(
+fn manifest_ttl<P: Plugin>(binary: &str, plugin_file: &str, presets_file: &str) -> String {
+    let uri = plugin_uri::<P>();
+    let pset = if P::PRESETS.is_empty() {
+        ""
+    } else {
+        "@prefix pset: <http://lv2plug.in/ns/ext/presets#> .\n"
+    };
+    let mut out = format!(
         "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n\
+         {pset}\
          @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
          \n\
          <{uri}>\n    \
              a lv2:Plugin ;\n    \
              lv2:binary <{binary}> ;\n    \
              rdfs:seeAlso <{plugin_file}> .\n",
-        uri = plugin_uri::<P>(),
         binary = percent_encode(binary),
         plugin_file = percent_encode(plugin_file),
-    )
+    );
+    // Each preset is announced here, as the presets extension asks, with the
+    // file that describes it, so that a host lists them without loading the
+    // plugin.
+    for (index, preset) in P::PRESETS.iter().enumerate() {
+        let _ = write!(
+            out,
+            "\n<{uri}#preset{index}>\n    \
+                 a pset:Preset ;\n    \
+                 lv2:appliesTo <{uri}> ;\n    \
+                 rdfs:label {label} ;\n    \
+                 rdfs:seeAlso <{file}> .\n",
+            label = string(preset.name),
+            file = percent_encode(presets_file),
+        );
+    }
+    out
+}
+
+/// The text of the presets file: for each preset of `P`, a `pset:Preset`
+/// that gives a value to every parameter's control port, `param_symbols`
+/// being the ports' symbols in the plugin's description. A parameter the
+/// preset does not name gets its default, so that loading the preset gives
+/// the same sound whatever was set before.
+///
+/// A value is what the wrapper would store from the port: the parameter's
+/// plain value, clamped and snapped as `stored_plain` does.
+fn presets_ttl<P: Plugin>(param_symbols: &[(usize, String)]) -> String {
+    let plugin = P::new();
+    let params = plugin.params();
+    let params: &dyn ParamSet = &*params;
+    let mut param_list: Vec<&dyn Param> = Vec::new();
+    params.visit(&mut |param| param_list.push(param));
+
+    let uri = plugin_uri::<P>();
+    let mut out = String::from(
+        "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n\
+         @prefix pset: <http://lv2plug.in/ns/ext/presets#> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n",
+    );
+    for (index, preset) in P::PRESETS.iter().enumerate() {
+        let ports: Vec<String> = param_symbols
+            .iter()
+            .filter_map(|(at, symbol)| {
+                let param = *param_list.get(*at)?;
+                let wanted = preset
+                    .values
+                    .iter()
+                    .find(|(id, _)| *id == param.id())
+                    .map_or(param.default_plain(), |&(_, value)| value);
+                let value = param
+                    .stored_plain(wanted)
+                    .filter(|value| value.is_finite())
+                    .unwrap_or(param.default_plain());
+                Some(format!(
+                    "[\n            lv2:symbol {} ;\n            pset:value {}\n        ]",
+                    string(symbol),
+                    PortRange::of(param).number(value),
+                ))
+            })
+            .collect();
+        let _ = write!(
+            out,
+            "\n<{uri}#preset{index}>\n    \
+                 a pset:Preset ;\n    \
+                 lv2:appliesTo <{uri}> ;\n    \
+                 rdfs:label {label}",
+            label = string(preset.name),
+        );
+        if !ports.is_empty() {
+            let _ = write!(out, " ;\n    lv2:port {}", ports.join(" ,\n        "));
+        }
+        out.push_str(" .\n");
+    }
+    out
 }
 
 const PREFIXES: &str = "\
@@ -339,19 +454,62 @@ fn bound(param: &dyn Param, toward: f64, normalized: f64) -> f64 {
     }
 }
 
+/// What a parameter's control port holds: its range, default and whether
+/// the port is a whole-number one.
+struct PortRange {
+    min: f64,
+    max: f64,
+    default: f64,
+    /// The parameter's step count, if it has steps.
+    steps: Option<u32>,
+    /// The number of steps, if the port is a whole number from `min` to
+    /// `max` in steps of one (an `lv2:integer` or `lv2:toggled` port).
+    whole: Option<u32>,
+}
+
+impl PortRange {
+    fn of(param: &dyn Param) -> Self {
+        let (mut min, mut max) = (
+            bound(param, f64::NEG_INFINITY, 0.0),
+            bound(param, f64::INFINITY, 1.0),
+        );
+        if min > max {
+            std::mem::swap(&mut min, &mut max);
+        }
+        let default = param.default_plain().clamp(min, max);
+        let steps = param.step_count().filter(|&steps| steps > 0);
+        let whole = steps.filter(|&steps| {
+            min.fract() == 0.0 && max.fract() == 0.0 && max - min == f64::from(steps)
+        });
+        Self {
+            min,
+            max,
+            default,
+            steps,
+            whole,
+        }
+    }
+
+    /// A number as the port's type writes it: an integer on a whole-number
+    /// port, a decimal on any other.
+    fn number(&self, value: f64) -> String {
+        if self.whole.is_some() {
+            integer(value)
+        } else {
+            decimal(value)
+        }
+    }
+}
+
 /// The lines describing a parameter's control port after its name.
 fn param_lines(param: &dyn Param) -> Vec<String> {
-    let (mut min, mut max) = (
-        bound(param, f64::NEG_INFINITY, 0.0),
-        bound(param, f64::INFINITY, 1.0),
-    );
-    if min > max {
-        std::mem::swap(&mut min, &mut max);
-    }
-    let default = param.default_plain().clamp(min, max);
-    let steps = param.step_count().filter(|&steps| steps > 0);
-    let whole = steps
-        .filter(|&steps| min.fract() == 0.0 && max.fract() == 0.0 && max - min == f64::from(steps));
+    let PortRange {
+        min,
+        max,
+        default,
+        steps,
+        whole,
+    } = PortRange::of(param);
 
     let mut lines = Vec::new();
     let mut properties = Vec::new();
@@ -437,9 +595,17 @@ fn param_lines(param: &dyn Param) -> Vec<String> {
     lines
 }
 
+/// `P`'s description, and what its presets need to know of it.
+struct Description {
+    text: String,
+    /// The symbol of each parameter's control port, with the parameter's
+    /// position in the plugin's parameter set.
+    param_symbols: Vec<(usize, String)>,
+}
+
 /// The text of `P`'s description: what it is, what it needs from the
 /// host, and every port with its index.
-fn plugin_ttl<P: Plugin>() -> String {
+fn plugin_ttl<P: Plugin>() -> Description {
     let info = manguebyte_plugin::plugin_info::<P>();
     let layout = P::LAYOUT;
     let plugin = P::new();
@@ -488,6 +654,7 @@ fn plugin_ttl<P: Plugin>() -> String {
     );
 
     let mut symbols = Symbols(HashSet::new());
+    let mut param_symbols = Vec::new();
     let mut param_list: Vec<&dyn Param> = Vec::new();
     params.visit(&mut |param| param_list.push(param));
 
@@ -610,14 +777,16 @@ fn plugin_ttl<P: Plugin>() -> String {
                 // The name the parameter was made with: the file is written
                 // once, so hosts never see a name given at run time
                 // (ADR 0020).
+                let symbol = symbols.take(param.id());
                 port(
                     &mut out,
                     "lv2:ControlPort , lv2:InputPort",
                     index,
-                    &symbols.take(param.id()),
+                    &symbol,
                     param.name(),
                     &param_lines(param),
                 );
+                param_symbols.push((at, symbol));
             }
         }
     }
@@ -633,7 +802,10 @@ fn plugin_ttl<P: Plugin>() -> String {
         let _ = writeln!(out, "    lv2:symbol {} ;", string(symbol));
         let _ = writeln!(out, "    rdfs:label {} .", string(aux.name));
     }
-    out
+    Description {
+        text: out,
+        param_symbols,
+    }
 }
 
 #[cfg(test)]
