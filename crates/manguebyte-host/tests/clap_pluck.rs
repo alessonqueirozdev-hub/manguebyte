@@ -229,18 +229,11 @@ fn ports_follow_the_layout_the_plugin_declares() {
     assert!(notes.clap && notes.midi);
     assert_eq!(notes.name, "Notes");
 
-    // It plays no notes of its own, but it says when a note's voice has
-    // ended (`NOTE_ENDS`), and that travels on a note output port, in the
-    // four dialects, CLAP's own preferred.
+    // It says when a note's voice has ended (`NOTE_ENDS`), which CLAP
+    // matches to the note on the input port; it plays no notes of its own,
+    // so it has no note output port for a host to show.
     assert!(!Pluck::NOTE_OUTPUT && Pluck::NOTE_ENDS);
-    let [ends] = plugin.note_outputs() else {
-        panic!(
-            "expected one note output, found {:?}",
-            plugin.note_outputs()
-        );
-    };
-    assert_eq!(ends.name, "Notes out");
-    assert!(ends.clap && ends.midi && ends.midi_mpe && ends.midi2);
+    assert!(plugin.note_outputs().is_empty());
 
     assert_eq!(plugin.latency(), 0);
     assert_eq!(

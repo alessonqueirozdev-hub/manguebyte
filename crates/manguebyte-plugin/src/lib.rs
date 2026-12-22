@@ -800,10 +800,13 @@ pub trait Plugin: Send + 'static {
     /// per-note modulation of a CLAP host, needs to know when to let it go,
     /// and a note-off does not say: the sound goes on through the release.
     /// CLAP has an event for it (`note_end`) and the wrapper sends it, on
-    /// the frame the plugin gives, whether or not the plugin has note output;
-    /// the other formats know a note by its note-off alone and send nothing
-    /// (ADR 0035). `manguebyte_dsp::Synth::drain_ended` hands a polyphonic
-    /// instrument the notes whose voices ended in a block. In the
+    /// the frame the plugin gives, as the note it started on the plugin's
+    /// input port: no output note port is declared for it, so a plugin
+    /// with only this sends nothing else, and whatever else it writes is
+    /// dropped. The other formats know a note by its note-off alone and send
+    /// nothing (ADR 0035). `manguebyte_dsp::Synth::drain_ended` hands a
+    /// polyphonic instrument the notes whose voices ended in a block,
+    /// whether they ran out, were taken over or stopped at once. In the
     /// [`Harness`], [`take_output`](Harness::take_output) includes them.
     const NOTE_ENDS: bool = false;
 
