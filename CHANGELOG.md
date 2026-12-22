@@ -371,9 +371,10 @@ of a run no budget touched.
   as version 1. State saved with an index loads as before. An option that
   was removed or renamed leaves the parameter as it was and is listed as
   unmatched, and options with one name are saved by index.
-- The CLAP and VST 3 wrappers and `Harness::automate` drop a host's NaN or
-  infinite parameter value, and the CLAP wrapper a NaN or infinite
-  modulation amount, as the AU and LV2 wrappers did (TECH_DEBT item 55).
+- The CLAP and VST 3 wrappers and `Harness::automate` drop a host's NaN
+  parameter value, and the CLAP wrapper a NaN or infinite modulation
+  amount, as the AU and LV2 wrappers did; an infinite position still acts as
+  the range's nearer end (TECH_DEBT item 55).
 - The allocation guard covers `ParamSmoother`, the change detector and the
   reads and writes of every parameter type
   (`crates/manguebyte-params/tests/realtime.rs`, TECH_DEBT item 3).

@@ -1511,10 +1511,11 @@ impl<P: Plugin> Instance<P> {
                 let Some(event) = (unsafe { read::<clap_event_param_value>(header) }) else {
                     return;
                 };
-                // A value that is not a finite number is not a value: the
-                // event is dropped here, as the AU and LV2 wrappers do, so
-                // that no plugin has to defend itself against it.
-                if !event.value.is_finite() {
+                // A NaN is not a value: the event is dropped here, so that
+                // no plugin has to defend itself against it. (An infinity is
+                // a position beyond the range, and `from_clap` turns it into
+                // the range's nearer end.)
+                if event.value.is_nan() {
                     return;
                 }
                 let (Some(index), Some(param)) =
@@ -1556,7 +1557,8 @@ impl<P: Plugin> Instance<P> {
                 let Some(event) = (unsafe { read::<clap_event_param_mod>(header) }) else {
                     return;
                 };
-                // As for a value: an amount that is not a number is dropped.
+                // As for a value, a NaN is dropped; an amount of infinity
+                // has no end of a range to stand for, so it is dropped too.
                 if !event.amount.is_finite() {
                     return;
                 }
@@ -1994,8 +1996,8 @@ unsafe extern "C" fn params_flush<P: Plugin>(
                 if event.note_id >= 0 || event.key >= 0 {
                     return;
                 }
-                // Not a finite number: dropped, as in `convert`.
-                if !event.value.is_finite() {
+                // A NaN: dropped, as in `convert`.
+                if event.value.is_nan() {
                     return;
                 }
                 let (Some(index), Some(param)) = (

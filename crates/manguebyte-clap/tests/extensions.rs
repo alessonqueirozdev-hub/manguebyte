@@ -925,12 +925,12 @@ fn per_note_automation_lands_on_its_note_and_frame() {
 }
 
 #[test]
-fn a_value_that_is_not_a_finite_number_never_reaches_the_plugin() {
+fn a_value_that_is_not_a_number_never_reaches_the_plugin() {
     let _guard = one_at_a_time();
-    // The wrapper drops a NaN or an infinity from the host (TECH_DEBT item
-    // 55), whether it is a value for every note, for one note by id or by
-    // key, or a modulation: the voice outputs what it was given, so one that
-    // got through would show in the output.
+    // The wrapper drops a NaN from the host (TECH_DEBT item 55), whether it
+    // is a value for every note, for one note by id or by key, or a
+    // modulation (an infinite amount is dropped with it): the voice outputs
+    // what it was given, so one that got through would show in the output.
     let host = Host::new::<Poly>();
     host.activate(64);
     let before = host.param_value(CUTOFF);
@@ -938,9 +938,8 @@ fn a_value_that_is_not_a_finite_number_never_reaches_the_plugin() {
     let events = [
         note_on(0, 60, 1),
         value(2, CUTOFF, -1, -1, f64::NAN),
-        value(4, CUTOFF, -1, -1, f64::INFINITY),
         value(6, CUTOFF, 1, -1, f64::NAN),
-        value(8, CUTOFF, -1, 60, f64::NEG_INFINITY),
+        value(8, CUTOFF, -1, 60, f64::NAN),
         modulation(10, CUTOFF, 1, f64::NAN),
         modulation(12, CUTOFF, -1, f64::INFINITY),
     ];
@@ -951,11 +950,14 @@ fn a_value_that_is_not_a_finite_number_never_reaches_the_plugin() {
     assert_unmoved(host.param_value(CUTOFF), before);
 
     // A flush, which stores the values itself, does not store them either.
-    host.flush(vec![
-        value(0, CUTOFF, -1, -1, f64::NAN),
-        value(1, CUTOFF, -1, -1, f64::INFINITY),
-    ]);
+    host.flush(vec![value(0, CUTOFF, -1, -1, f64::NAN)]);
     assert_unmoved(host.param_value(CUTOFF), before);
+
+    // An infinite position is not dropped: it is the range's nearer end.
+    let mut outputs = [Samples::F32(vec![vec![0.0; 8]])];
+    let events = [value(0, CUTOFF, -1, -1, f64::INFINITY)];
+    host.process(&mut [], &mut outputs, &events, None);
+    assert_eq!(outputs[0].f32()[0], [cutoff_at(1.0) as f32; 8]);
 
     // A finite value after them still goes through.
     let mut outputs = [Samples::F32(vec![vec![0.0; 8]])];
