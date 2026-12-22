@@ -38,6 +38,7 @@ use std::sync::Arc;
 use manguebyte::midi::keyboard::{HeardKeys, KeyboardState as SoundingKeys, PlayedKeys};
 use manguebyte::plugin::{
     Preset, Tail,
+    output::OutputBuffer,
     editor::{EditorSpec, HostSize},
 };
 use manguebyte::prelude::*;
@@ -720,6 +721,9 @@ impl Plugin for Pluck {
         kind: PluginKind::Instrument,
     };
     const LAYOUT: AudioLayout = AudioLayout::STEREO_INSTRUMENT;
+    /// Tells a CLAP host when each note's voice has died away, so what the
+    /// host keeps for the note (its per-note modulation) can be let go.
+    const NOTE_ENDS: bool = true;
     /// Four sounds a host lists in its preset browser. The level is not
     /// named, so each plays at the default level, under the soft knee.
     const PRESETS: &'static [Preset] = &[
@@ -780,6 +784,15 @@ impl Plugin for Pluck {
     }
 
     fn process(&mut self, buffer: &mut AudioBuffer<f32>, context: &ProcessContext<'_, f32>) {
+        self.process_with_output(buffer, context, &mut OutputBuffer::new());
+    }
+
+    fn process_with_output(
+        &mut self,
+        buffer: &mut AudioBuffer<f32>,
+        context: &ProcessContext<'_, f32>,
+        output: &mut OutputBuffer,
+    ) {
         // Keys played on the editor's keyboard start or stop on the
         // block's first frame, as the host's notes would there. With none
         // played this is one atomic load.
@@ -804,6 +817,12 @@ impl Plugin for Pluck {
             Effects::render,
         );
         self.effects.limiter.process(buffer);
+        // A voice's sound runs out somewhere inside the block; the host is
+        // told on the block's last frame.
+        let last = buffer.num_frames().saturating_sub(1) as u32;
+        for note in self.synth.drain_ended() {
+            output.note_end(last, note);
+        }
     }
 
     fn reset(&mut self) {

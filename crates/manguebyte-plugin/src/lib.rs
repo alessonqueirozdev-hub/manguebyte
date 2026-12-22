@@ -791,6 +791,22 @@ pub trait Plugin: Send + 'static {
     /// and whatever the plugin writes there is dropped.
     const NOTE_OUTPUT: bool = false;
 
+    /// Whether the plugin says when the voice of a note it was given has
+    /// finished sounding, with [`OutputBuffer::note_end`] from
+    /// [`process_with_output`](Self::process_with_output). `false` unless
+    /// overridden.
+    ///
+    /// A host that keeps something for each note it plays, such as the
+    /// per-note modulation of a CLAP host, needs to know when to let it go,
+    /// and a note-off does not say: the sound goes on through the release.
+    /// CLAP has an event for it (`note_end`) and the wrapper sends it, on
+    /// the frame the plugin gives, whether or not the plugin has note output;
+    /// the other formats know a note by its note-off alone and send nothing
+    /// (ADR 0035). `manguebyte_dsp::Synth::drain_ended` hands a polyphonic
+    /// instrument the notes whose voices ended in a block. In the
+    /// [`Harness`], [`take_output`](Harness::take_output) includes them.
+    const NOTE_ENDS: bool = false;
+
     /// The output buses the plugin has besides its main output, in the
     /// order hosts list them after it. None unless overridden. The plugin
     /// writes them in [`process_with_aux`](Self::process_with_aux).

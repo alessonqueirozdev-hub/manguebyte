@@ -152,6 +152,12 @@ impl NoteSender {
                         push_note(list, time, CLAP_EVENT_NOTE_OFF, note, f64::from(velocity))
                     };
                 }
+                OutputKind::NoteEnd { note } => {
+                    // The note as the host gave it, not one the plugin
+                    // sent: nothing to forget.
+                    // SAFETY: as above.
+                    unsafe { push_note(list, time, CLAP_EVENT_NOTE_END, note, 0.0) };
+                }
                 OutputKind::NoteChoke { note } => {
                     let note = ids.end(note);
                     // SAFETY: as above.
