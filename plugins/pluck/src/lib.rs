@@ -38,8 +38,8 @@ use std::sync::Arc;
 use manguebyte::midi::keyboard::{HeardKeys, KeyboardState as SoundingKeys, PlayedKeys};
 use manguebyte::plugin::{
     Preset, Tail,
-    output::OutputBuffer,
     editor::{EditorSpec, HostSize},
+    output::OutputBuffer,
 };
 use manguebyte::prelude::*;
 use manguebyte_gui::Editor;
