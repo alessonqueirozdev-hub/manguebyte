@@ -1883,7 +1883,11 @@ impl<P: Plugin> vst::IAudioProcessorTrait for Component<P> {
                 // Nothing runs, so the changes go straight to the
                 // parameters, as a controller's would.
                 if data.numSamples <= 0 {
+                    // The program parameter loads a preset, which the other
+                    // values of the flush then change, as in a block.
                     // SAFETY: the host's object, valid for this call.
+                    unsafe { self.select_program(data) };
+                    // SAFETY: as above.
                     unsafe { self.apply_flushed_changes(data.inputParameterChanges) };
                     return kResultOk;
                 }

@@ -4242,6 +4242,65 @@ fn a_preset_restored_and_then_edited_is_not_reloaded_when_the_host_sends_its_pro
     assert_eq!(params.mix.value(), 0.9);
 }
 
+/// A flush before the component is prepared carries the program parameter
+/// too, and it is not lost: it loads the preset (once; the same program
+/// sent again keeps the edits), and the point of another parameter in the
+/// same flush is applied after it.
+#[test]
+fn a_program_chosen_in_a_flush_before_the_component_is_prepared_is_loaded() {
+    let (_guard, host, _handler) = bank_host();
+    let params = bank_params();
+    let mut setup = vst::ProcessSetup {
+        processMode: vst::ProcessModes_::kRealtime as i32,
+        symbolicSampleSize: vst::SymbolicSampleSizes_::kSample32 as i32,
+        maxSamplesPerBlock: 64,
+        sampleRate: 48_000.0,
+    };
+    unsafe { assert_eq!(host.processor.setupProcessing(&mut setup), kResultOk) };
+
+    let processed = host.process(
+        &mut [],
+        0,
+        None,
+        vec![(PROGRAM, vec![(0, 1.0)])],
+        vec![],
+        None,
+    );
+    assert_eq!(processed.status, kResultOk);
+    assert_eq!(params.cutoff.value(), 200.0);
+    assert_eq!(params.mix.value(), 0.9);
+    unsafe { assert_eq!(host.controller.getParamNormalized(PROGRAM), 1.0) };
+
+    // The same program again changes nothing: a person's edit stays.
+    params.cutoff.set(333.0);
+    let processed = host.process(
+        &mut [],
+        0,
+        None,
+        vec![(PROGRAM, vec![(0, 1.0)])],
+        vec![],
+        None,
+    );
+    assert_eq!(processed.status, kResultOk);
+    assert_eq!(params.cutoff.value(), 333.0, "the edit was undone");
+
+    // Another program, with a value of another parameter after it.
+    let processed = host.process(
+        &mut [],
+        0,
+        None,
+        vec![
+            (PROGRAM, vec![(0, 0.5)]),
+            (param_id(CUTOFF), vec![(0, 0.25)]),
+        ],
+        vec![],
+        None,
+    );
+    assert_eq!(processed.status, kResultOk);
+    assert_eq!(params.cutoff.value(), 250.0);
+    assert_eq!(params.mix.value(), 0.5, "the preset's default mix");
+}
+
 #[test]
 fn a_list_of_one_still_has_two_steps_and_selects_it() {
     use vst::ParameterInfo_::ParameterFlags_ as flags;
