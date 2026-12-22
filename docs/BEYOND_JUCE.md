@@ -42,6 +42,7 @@ says where. Nothing here contains JUCE code: see
 | [Overload](#18-instruments-that-play-less-rather-than-glitch-under-overload) | The load is measured and reported | A budget learnt from each block's time, which the framework's instruments spend by thinning voices; offline renders whole | [`governed.rs`](../crates/manguebyte-dsp/tests/governed.rs) |
 | [What a plugin tells its host](#19-what-a-plugin-tells-its-host-is-tested-without-one) | A latency is set with `setLatencySamples` and the host told by the plugin; checked in a host | Asked again after every block and told by each wrapper in its format's way; one frame's events in a fixed order; all tested without a host | [`harness.rs`](../crates/manguebyte-plugin/src/harness.rs), [`timing.rs`](../crates/manguebyte-clap/tests/timing.rs), [`latency.rs`](../crates/manguebyte-plugin/tests/latency.rs) |
 | [Factory presets](#20-factory-presets-are-data-and-every-format-lists-them) | `getNumPrograms`, `getProgramName` and `setCurrentProgram` written by each plugin, then translated by each wrapper | A constant list of parameter values, listed in CLAP, VST 3, Audio Units and LV2 and loaded in the standalone runner and the harness; state saved afterwards is the ordinary state | [`presets.rs`](../crates/manguebyte-clap/tests/presets.rs), [`abi.rs`](../crates/manguebyte-vst3/tests/abi.rs), [`turtle.rs`](../crates/manguebyte-lv2/tests/turtle.rs) |
+| [Note-end events](#21-a-plugin-says-when-a-notes-voice-has-ended) | Nothing: `processBlock` never says when a voice ends | `Plugin::NOTE_ENDS` and `OutputBuffer::note_end`; CLAP sends `note_end`; `Synth::drain_ended` lists the ended notes without allocating | [`note_end.rs`](../crates/manguebyte-clap/tests/note_end.rs), [`note_end.rs`](../plugins/pluck/tests/note_end.rs) |
 
 ## 1. Automation on the exact sample
 
@@ -799,6 +800,18 @@ preset and checks the sound (`plugins/pluck/tests/presets.rs`).
 **Limit.** A preset is parameter values only, not sample accurate, and
 tried through each wrapper's own interface, in no DAW
 ([TECH_DEBT.md](TECH_DEBT.md) item 140).
+
+## 21. A plugin says when a note's voice has ended
+
+A plugin sets `Plugin::NOTE_ENDS` and writes `OutputBuffer::note_end`; the
+CLAP wrapper sends `CLAP_EVENT_NOTE_END`, which lets a host free what it
+keeps per note (ADR 0035). `Synth::drain_ended` hands an instrument the
+notes whose voices ran out, were taken over or slurred away from, in room
+set aside at construction. JUCE's `processBlock` has no way to say it, and a
+JUCE plugin in a CLAP host (through the wrapper) cannot either.
+
+**Limit.** Only CLAP has the event; the end is sent on the block's last
+frame ([TECH_DEBT.md](TECH_DEBT.md) item 141).
 
 ## Where JUCE is ahead
 

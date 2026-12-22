@@ -42,6 +42,16 @@ break the API.
   did it; `Harness` now does too, whatever order a test schedules in, and
   CLAP keeps the host's. The VST 3 wrapper calls `Plugin::reset` on
   `setProcessing(false)`, as `Harness::reset` and CLAP's `deactivate` do.
+- Note-end events (ADR 0035): `Plugin::NOTE_ENDS` and
+  `OutputBuffer::note_end` let a plugin tell its host when the voice of a
+  note has finished sounding. The CLAP wrapper sends `CLAP_EVENT_NOTE_END`
+  with the note's identifier, channel and key and offers an output note port
+  for it; the other formats have no equivalent and send nothing. For a
+  polyphonic instrument, `manguebyte_dsp::Synth::drain_ended` returns the
+  notes whose voices ran out of release, were taken over or were slurred
+  away from, without allocating. Mangue Pluck sends them. **Breaking:**
+  `OutputKind` has a new variant, `NoteEnd`, so an exhaustive `match` on it
+  needs an arm.
 
 ### Interface
 
