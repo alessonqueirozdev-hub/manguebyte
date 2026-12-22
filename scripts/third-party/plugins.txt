@@ -1,0 +1,44 @@
+# Free plugins from other makers that CI hosts as binaries (docs/HOST_TESTS.md).
+#
+# Only the compiled files are downloaded and loaded; their sources are never
+# read or built here (docs/adr/0004). Each line is
+#
+#   <system> | <name> | <sha256 of the download> | <url>
+#
+# <system> is linux, windows or macos. A download whose sha256 is "unpinned"
+# is fetched, its hash printed, and the job fails: copy the hash here. The
+# archive's kind comes from the end of its url (.zip, .tar.gz, .7z).
+#
+# Licences (the binaries are redistributed by their makers; this repository
+# redistributes nothing):
+#   Surge XT (GPL-3.0-or-later), Dexed (GPL-3.0-or-later), LSP Plugins
+#   (LGPL-3.0-or-later), x42 plugins (GPL-2.0-or-later).
+
+# --- Linux -------------------------------------------------------------------
+# Dexed 1.1.1: a VST 3 and LV2 (as its Linux zip holds them) and a standalone program.
+linux | dexed-1.1.1 | 54127bb66a88e5dff23001d2c4141b47da233f71290b02be070e3f7326cb7ba6 | https://github.com/asb2m10/dexed/releases/download/v1.1.1/Dexed-1.1.1-lnx.zip
+# Surge XT 1.3.4: CLAP, VST 3 and LV2. The release lists md5 0180f06ec7a8445b1c749471e29c702b.
+linux | surge-xt-1.3.4 | dd431b75f5fa197c4bffa6ca27ca46970f0a94c834119bb1db7decdeec4c28db | https://github.com/surge-synthesizer/releases-xt/releases/download/1.3.4/surge-xt-linux-1.3.4-pluginsonly.tar.gz
+# LSP Plugins 1.2.37: a large LV2, VST 3 and CLAP set of effects.
+linux | lsp-plugins-1.2.37 | bbdfbfce4591ea07e7ac9dac0b1aca8ea7ccf9d850aafbf9ac0a347a1340ee55 | https://github.com/lsp-plugins/lsp-plugins/releases/download/1.2.37/lsp-plugins-1.2.37-Linux-x86_64.7z
+# x42: a limiter (reports latency), a compressor, an EQ, a MIDI filter.
+linux | x42-limiter-0.7.3 | df79bf1e083cad050aceb5183e96f96b80d1817c1ab569333809b9f7b1afe77a | https://x42-plugins.com/x42/linux/x42-limiter-lv2-linux-x86_64-v0.7.3.zip
+linux | x42-compressor-0.7.4 | 488a1f336002c5d471e0c5a21d674b36b6420bd14c654fd9a537360e94b4f0b0 | https://x42-plugins.com/x42/linux/x42-compressor-lv2-linux-x86_64-v0.7.4.zip
+linux | x42-eq-0.8.13 | 1f505f209d68732e6cd98c917df3788e3d8c10667497b3f58e28bcd4164ed582 | https://x42-plugins.com/x42/linux/x42-eq-lv2-linux-x86_64-v0.8.13.zip
+linux | x42-midifilter-0.7.7 | 158b6917e51f29eedb09c022d20e53bb290de34a740a5530e788f91d3f555c9d | https://x42-plugins.com/x42/linux/x42-midifilter-lv2-linux-x86_64-v0.7.7.zip
+# setBfree: a tonewheel organ as an LV2 instrument.
+linux | setbfree-0.8.17 | 6128a507774a4648c2d3dc27a7aca3018d9fd7d904ec49607d519460f1a20513 | https://x42-plugins.com/x42/linux/setBfree-lv2-linux-x86_64-v0.8.17.zip
+
+# --- Windows -----------------------------------------------------------------
+windows | dexed-1.1.1 | 567eabcfd15674aaae51ca8cbe30b003c6562aeb18ee5bef1f86249cbb3e319c | https://github.com/asb2m10/dexed/releases/download/v1.1.1/Dexed-1.1.1-win.zip
+windows | surge-xt-1.3.4 | 564e162c560af07ad4ed47fe1bfcd827cf97a575de30d06c48249aad2e7c35e6 | https://github.com/surge-synthesizer/releases-xt/releases/download/1.3.4/surge-xt-win64-1.3.4-pluginsonly.zip
+windows | x42-limiter-0.7.3 | 8d94cc892e473138689105b7d89de7e457835e350c667d01a654d2b038c1f8db | https://x42-plugins.com/x42/win/x42-limiter-lv2-w64-v0.7.3.zip
+windows | x42-compressor-0.7.4 | 4182c99fddac25a6c2d830afaa9e822951d23c1722f5c0eaa7ba5a74f0a43c78 | https://x42-plugins.com/x42/win/x42-compressor-lv2-w64-v0.7.4.zip
+windows | setbfree-0.8.17 | 1b87222e252489d3dc631602313c778d34336eee5e80d3bb656888830684a2fe | https://x42-plugins.com/x42/win/setBfree-lv2-w64-v0.8.17.zip
+
+# --- macOS (Apple silicon) -----------------------------------------------------
+macos | dexed-1.1.1 | d65ec1deea4172dc993aa60e5a96e439702be19e18b72050c4a2243bc7e1fba6 | https://github.com/asb2m10/dexed/releases/download/v1.1.1/Dexed-1.1.1-macOS.zip
+macos | surge-xt-1.3.4 | 37d8d809693adc86587b7bc75a2384fc4e905f259aa9b9a21777749d36fbf8aa | https://github.com/surge-synthesizer/releases-xt/releases/download/1.3.4/surge-xt-macos-1.3.4-pluginsonly.zip
+macos | x42-limiter-0.7.3 | e6fad826ea83f37b9babe3c5491ab9e0836ca675fba8affe356ff490e237bfeb | https://x42-plugins.com/x42/mac/x42-limiter-lv2-macOS-v0.7.3.zip
+macos | x42-compressor-0.7.4 | 6dfc11b83a6e9deff2bd471d7a61f7061b4dc20be1c80208e68b1fcc72471737 | https://x42-plugins.com/x42/mac/x42-compressor-lv2-macOS-v0.7.4.zip
+macos | setbfree-0.8.17 | ab187e216db8aa57c6ef8c957e38b08487fb3cca2d6d9ed59b224234c361f0d0 | https://x42-plugins.com/x42/mac/setBfree-lv2-macOS-v0.8.17.zip
