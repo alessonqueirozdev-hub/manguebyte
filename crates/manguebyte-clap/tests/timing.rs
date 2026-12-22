@@ -1,6 +1,9 @@
 //! A latency and a tail that change while the plugin runs, as a CLAP host
-//! hears of them: `request_restart` for the latency, `tail.changed` for the
-//! tail, and the new values from `latency.get` and `tail.get` (ADR 0033).
+//! hears of them (ADR 0033). A new latency is asked for with
+//! `request_restart`; `latency.get` keeps answering the old one while the
+//! plugin is active, and the next `activate` takes the new one and calls
+//! `latency.changed`, the one place CLAP lets it. A new tail is told with
+//! `tail.changed` and read back from `tail.get` at once.
 //!
 //! Every `unsafe` block in this file is a call across the C interface with
 //! pointers the test owns and keeps alive for the duration of the call.
@@ -14,7 +17,9 @@ use std::sync::{Arc, Mutex};
 use manguebyte_clap::clap_sys::audio_buffer::clap_audio_buffer;
 use manguebyte_clap::clap_sys::entry::clap_plugin_entry;
 use manguebyte_clap::clap_sys::events::{clap_input_events, clap_output_events};
-use manguebyte_clap::clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_plugin_latency};
+use manguebyte_clap::clap_sys::ext::latency::{
+    CLAP_EXT_LATENCY, clap_host_latency, clap_plugin_latency,
+};
 use manguebyte_clap::clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_host_tail, clap_plugin_tail};
 use manguebyte_clap::clap_sys::factory::plugin_factory::{
     CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory,
@@ -78,6 +83,11 @@ impl Plugin for Shift {
 
 static RESTARTS: AtomicU32 = AtomicU32::new(0);
 static TAIL_CHANGES: AtomicU32 = AtomicU32::new(0);
+static LATENCY_CHANGES: AtomicU32 = AtomicU32::new(0);
+/// Whether the host called `latency.changed` from inside `activate`, as
+/// CLAP requires, set by the test around its own `activate` call.
+static IN_ACTIVATE: AtomicU32 = AtomicU32::new(0);
+static CHANGED_OUTSIDE_ACTIVATE: AtomicU32 = AtomicU32::new(0);
 
 unsafe extern "C" fn host_restart(_: *const clap_host) {
     RESTARTS.fetch_add(1, Ordering::SeqCst);
@@ -87,13 +97,26 @@ unsafe extern "C" fn host_tail_changed(_: *const clap_host) {
     TAIL_CHANGES.fetch_add(1, Ordering::SeqCst);
 }
 
+unsafe extern "C" fn host_latency_changed(_: *const clap_host) {
+    LATENCY_CHANGES.fetch_add(1, Ordering::SeqCst);
+    if IN_ACTIVATE.load(Ordering::SeqCst) == 0 {
+        CHANGED_OUTSIDE_ACTIVATE.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 static HOST_TAIL: clap_host_tail = clap_host_tail {
     changed: Some(host_tail_changed),
 };
+static HOST_LATENCY: clap_host_latency = clap_host_latency {
+    changed: Some(host_latency_changed),
+};
 
 unsafe extern "C" fn host_get_extension(_: *const clap_host, id: *const c_char) -> *const c_void {
-    if unsafe { CStr::from_ptr(id) } == CLAP_EXT_TAIL {
+    let id = unsafe { CStr::from_ptr(id) };
+    if id == CLAP_EXT_TAIL {
         ptr::from_ref(&HOST_TAIL).cast()
+    } else if id == CLAP_EXT_LATENCY {
+        ptr::from_ref(&HOST_LATENCY).cast()
     } else {
         ptr::null()
     }
@@ -151,14 +174,39 @@ impl Host {
             );
             assert!(!plugin.is_null());
             assert!((*plugin).init.unwrap()(plugin));
-            assert!((*plugin).activate.unwrap()(plugin, 48_000.0, 1, 64));
-            assert!((*plugin).start_processing.unwrap()(plugin));
-            Self {
+            let this = Self {
                 entry,
                 plugin,
                 host,
-            }
+            };
+            this.activate();
+            this
         }
+    }
+
+    /// Activates the plugin and starts it, as a host does the first time
+    /// and again after the restart the plugin asked for.
+    fn activate(&self) {
+        IN_ACTIVATE.store(1, Ordering::SeqCst);
+        unsafe {
+            assert!((*self.plugin).activate.unwrap()(
+                self.plugin,
+                48_000.0,
+                1,
+                64
+            ));
+        }
+        IN_ACTIVATE.store(0, Ordering::SeqCst);
+        unsafe { assert!((*self.plugin).start_processing.unwrap()(self.plugin)) };
+    }
+
+    /// What a host does to honour `request_restart`.
+    fn restart(&self) {
+        unsafe {
+            (*self.plugin).stop_processing.unwrap()(self.plugin);
+            (*self.plugin).deactivate.unwrap()(self.plugin);
+        }
+        self.activate();
     }
 
     fn latency(&self) -> u32 {
@@ -238,11 +286,15 @@ fn turn(frames: f32) {
 }
 
 #[test]
-fn a_latency_that_moves_asks_the_host_to_restart_and_reads_back_new() {
+fn a_latency_that_moves_asks_for_a_restart_and_is_told_when_activated_again() {
     let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
     RESTARTS.store(0, Ordering::SeqCst);
+    LATENCY_CHANGES.store(0, Ordering::SeqCst);
+    CHANGED_OUTSIDE_ACTIVATE.store(0, Ordering::SeqCst);
     let host = Host::new(true);
     assert_eq!(host.latency(), 10, "read when activated");
+    // The host had been told no latency (zero) before the first activation.
+    assert_eq!(LATENCY_CHANGES.load(Ordering::SeqCst), 1);
 
     host.block();
     host.block();
@@ -255,12 +307,40 @@ fn a_latency_that_moves_asks_the_host_to_restart_and_reads_back_new() {
         1,
         "one restart for the move"
     );
-    assert_eq!(host.latency(), 100);
+    assert_eq!(
+        host.latency(),
+        10,
+        "while the plugin is active the latency is the one it was activated with"
+    );
+    assert_eq!(
+        LATENCY_CHANGES.load(Ordering::SeqCst),
+        1,
+        "CLAP lets the plugin say so only while it is activated"
+    );
     host.block();
     assert_eq!(
         RESTARTS.load(Ordering::SeqCst),
         1,
         "the same latency is not news"
+    );
+
+    host.restart();
+    assert_eq!(host.latency(), 100, "read again at the next activate");
+    assert_eq!(
+        LATENCY_CHANGES.load(Ordering::SeqCst),
+        2,
+        "the host is told, once"
+    );
+
+    // Activated again with the latency it already had: nothing to tell.
+    host.restart();
+    assert_eq!(host.latency(), 100);
+    assert_eq!(LATENCY_CHANGES.load(Ordering::SeqCst), 2);
+    assert_eq!(RESTARTS.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        CHANGED_OUTSIDE_ACTIVATE.load(Ordering::SeqCst),
+        0,
+        "`latency.changed` was called outside `activate`"
     );
 }
 

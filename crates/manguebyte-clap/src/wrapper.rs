@@ -89,7 +89,7 @@ use clap_sys::ext::audio_ports_config::{
     CLAP_EXT_AUDIO_PORTS_CONFIG, clap_audio_ports_config, clap_plugin_audio_ports_config,
 };
 use clap_sys::ext::gui::CLAP_EXT_GUI;
-use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_plugin_latency};
+use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_host_latency, clap_plugin_latency};
 use clap_sys::ext::note_name::{CLAP_EXT_NOTE_NAME, clap_note_name, clap_plugin_note_name};
 use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
@@ -512,11 +512,14 @@ unsafe extern "C" fn factory_create<P: Plugin>(
                 piece: EventBuffer::new(),
                 changes: Vec::with_capacity(TRANSPORT_CHANGES),
                 input: NoteInput::new(P::MPE),
-                notes: NoteSender::new(if P::NOTE_OUTPUT || P::NOTE_ENDS {
-                    EVENTS_PER_BLOCK
-                } else {
-                    0
-                }),
+                notes: NoteSender::new(
+                    if P::NOTE_OUTPUT || P::NOTE_ENDS {
+                        EVENTS_PER_BLOCK
+                    } else {
+                        0
+                    },
+                    P::NOTE_OUTPUT,
+                ),
                 piece_output: if P::NOTE_OUTPUT || P::NOTE_ENDS {
                     OutputBuffer::with_capacity(EVENTS_PER_BLOCK)
                 } else {
@@ -550,7 +553,9 @@ pub(crate) struct Instance<P: Plugin> {
     params: Arc<P::Params>,
     /// The id of each parameter, in the order the host indexes them.
     ids: Vec<ParamId>,
-    /// Latency reported by the plugin when it was last activated.
+    /// Latency reported by the plugin when it was last activated: what
+    /// `latency.get` answers, and what the host was last told. It changes
+    /// only in `activate`, as CLAP's `latency.h` says it may.
     latency: AtomicU32,
     /// Tail reported by the plugin when it was last activated, or later if
     /// it said it changed.
@@ -783,7 +788,7 @@ unsafe extern "C" fn plugin_init<P: Plugin>(plugin: *const clap_plugin) -> bool 
             };
             let _ = instance.host_preset_load.set(host_presets);
         }
-        if P::NOTE_OUTPUT || P::NOTE_ENDS {
+        if P::NOTE_OUTPUT {
             // SAFETY: the extension is asked for with its own type, on the
             // main thread, inside `init`.
             let ports = unsafe {
@@ -882,7 +887,15 @@ unsafe extern "C" fn plugin_activate<P: Plugin>(
             num_channels: layout.outputs,
         });
         let latency = u32::try_from(audio.plugin.latency_samples()).unwrap_or(u32::MAX);
-        instance.latency.store(latency, Ordering::Relaxed);
+        // A latency that moved while the plugin ran took effect here, after
+        // the restart it asked for; the host is told it changed, as
+        // `latency.h` has the plugin do while it is being activated.
+        let told = instance.latency.swap(latency, Ordering::Relaxed);
+        if latency != told {
+            // SAFETY: `activate` runs on the main thread, and the host
+            // outlives the plugin.
+            unsafe { latency_changed(instance.host.as_ptr()) };
+        }
         let tail = clap_tail(audio.plugin.tail_samples());
         instance.tail.store(tail, Ordering::Relaxed);
         audio.timing = Timing::of(&audio.plugin);
@@ -907,6 +920,32 @@ unsafe extern "C" fn plugin_activate<P: Plugin>(
         unsafe { instance.tell_new_labels() };
         true
     })
+}
+
+/// Tells the host that the plugin's latency changed, with its `latency`
+/// extension. CLAP allows this only while the plugin is being activated.
+///
+/// # Safety
+///
+/// `host` must be the live host that created the plugin, or null, and this
+/// must be called on the main thread, inside `activate`.
+unsafe fn latency_changed(host: *const clap_host) {
+    // SAFETY: guaranteed by this function's contract.
+    let Some(get_extension) = (unsafe { host.as_ref() }).and_then(|host| host.get_extension) else {
+        return;
+    };
+    // SAFETY: the host's own function with the host's own pointer. A
+    // non-null result is the host's `clap_host_latency`, valid while the
+    // host is.
+    let latency = unsafe {
+        get_extension(host, CLAP_EXT_LATENCY.as_ptr())
+            .cast::<clap_host_latency>()
+            .as_ref()
+    };
+    if let Some(changed) = latency.and_then(|latency| latency.changed) {
+        // SAFETY: as above, and we are on the main thread.
+        unsafe { changed(host) };
+    }
 }
 
 /// Tells the host that what the plugin says of its voices changed.
@@ -1063,7 +1102,7 @@ unsafe extern "C" fn plugin_get_extension<P: Plugin>(
         ptr::from_ref(Vtables::<P>::STATE).cast()
     } else if id == CLAP_EXT_AUDIO_PORTS {
         ptr::from_ref(Vtables::<P>::AUDIO_PORTS).cast()
-    } else if id == CLAP_EXT_NOTE_PORTS && (takes_notes::<P>() || P::NOTE_OUTPUT || P::NOTE_ENDS) {
+    } else if id == CLAP_EXT_NOTE_PORTS && (takes_notes::<P>() || P::NOTE_OUTPUT) {
         ptr::from_ref(Vtables::<P>::NOTE_PORTS).cast()
     } else if id == CLAP_EXT_LATENCY {
         ptr::from_ref(Vtables::<P>::LATENCY).cast()
@@ -2203,17 +2242,17 @@ impl<P: Plugin> Instance<P> {
 
     /// Audio side, after each block: asks the plugin for its latency and
     /// tail again and tells the host what moved (ADR 0033). A new latency
-    /// is stored for `latency.get` and the host is asked to restart the
-    /// plugin, which CLAP says is how an active plugin changes it
-    /// (`request_restart` is thread-safe); it reads the latency again when
-    /// it activates the plugin. A new tail is stored for `tail.get` and
+    /// is not stored: CLAP lets it change only while the plugin is being
+    /// activated, so `latency.get` goes on answering what it answered at
+    /// `activate`, and the host is asked to restart the plugin, which is
+    /// how an active plugin changes it (`request_restart` is thread-safe).
+    /// `activate` reads the new latency and calls `latency.changed`. A new
+    /// tail is stored for `tail.get` and
     /// the host's `tail.changed` is called, which CLAP allows on the audio
     /// thread. Real-time safe: the extension was looked up in `init`.
     fn notice_timing(&self, audio: &mut Audio<P>) {
         let changes = audio.timing.poll(&audio.plugin);
-        if let Some(latency) = changes.latency {
-            let latency = u32::try_from(latency).unwrap_or(u32::MAX);
-            self.latency.store(latency, Ordering::Relaxed);
+        if changes.latency.is_some() {
             self.host.request_restart();
         }
         if let Some(tail) = changes.tail {
@@ -2591,7 +2630,7 @@ unsafe extern "C" fn note_ports_count<P: Plugin>(
     u32::from(if is_input {
         takes_notes::<P>()
     } else {
-        P::NOTE_OUTPUT || P::NOTE_ENDS
+        P::NOTE_OUTPUT
     })
 }
 
@@ -2609,7 +2648,7 @@ unsafe extern "C" fn note_ports_get<P: Plugin>(
         let present = if is_input {
             takes_notes::<P>()
         } else {
-            P::NOTE_OUTPUT || P::NOTE_ENDS
+            P::NOTE_OUTPUT
         };
         if index != 0 || !present {
             return false;

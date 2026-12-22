@@ -770,8 +770,8 @@ assert_eq!(harness.take_latency_reports(), [(192, 100)]);
 does that, and `crates/manguebyte-plugin/tests/latency.rs` does it with a
 `Convolution` swapped from zero-latency to partition mode and back. Each
 wrapper's own test then checks that the harness's report is what the host
-hears through the format's real interface: CLAP's restart request and
-`tail.changed` (`crates/manguebyte-clap/tests/timing.rs`), VST 3's
+hears through the format's real interface: CLAP's restart request, `latency.changed` when the plugin is activated again,
+and `tail.changed` (`crates/manguebyte-clap/tests/timing.rs`), VST 3's
 `restartComponent(kLatencyChanged)` and `getLatencySamples`, an Audio
 Unit's property listeners and LV2's latency port.
 
@@ -806,9 +806,11 @@ tried through each wrapper's own interface, in no DAW
 
 A plugin sets `Plugin::NOTE_ENDS` and writes `OutputBuffer::note_end`; the
 CLAP wrapper sends `CLAP_EVENT_NOTE_END`, which lets a host free what it
-keeps per note (ADR 0035). `Synth::drain_ended` hands an instrument the
-notes whose voices ran out, were taken over or slurred away from, in room
-set aside at construction. JUCE's `processBlock` has no way to say it, and a
+keeps per note (ADR 0035), on no output port, since a note end belongs to
+the note on the input port. `Synth::drain_ended` hands an instrument the
+notes whose voices ran out, were taken over, slurred away from or stopped
+at once, and those that got no voice, in room set aside at construction;
+a note struck again after its voice ran out is not ended. JUCE's `processBlock` has no way to say it, and a
 JUCE plugin in a CLAP host (through the wrapper) cannot either.
 
 **Limit.** Only CLAP has the event; the end is sent on the block's last
