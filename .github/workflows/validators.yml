@@ -1,0 +1,167 @@
+name: Validators
+
+# Format validators that the main workflow does not run: lv2lint on the LV2
+# bundles, clap-validator on the macOS .clap bundle, and pluginval (a
+# validator that hosts a plugin the way many DAWs do) on every system.
+
+on:
+  push:
+    branches: [main, "ci/**"]
+  pull_request:
+    branches-ignore: ["audit/**"]
+    paths:
+      - "crates/**"
+      - "plugins/**"
+      - ".github/workflows/validators.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  lv2lint:
+    name: lv2lint on the LV2 bundles
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      # lv2lint 0.16.2, from its own repository. Built here, run on the
+      # bundles; its source is not read.
+      LV2LINT_COMMIT: ea7126042356d245610ecf7a56354dd196fafff7
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install what lv2lint is built with and looks plugins up with
+        timeout-minutes: 10
+        run: |
+          # A package source of the image has answered 403 to `update` before.
+          sudo apt-get update || true
+          sudo apt-get install -y meson ninja-build pkg-config lv2-dev liblilv-dev libserd-dev \
+            libsord-dev libsratom-dev libcurl4-openssl-dev libelf-dev libx11-dev libgl-dev
+      - uses: actions/cache@v4
+        id: lint
+        with:
+          path: ~/lv2lint
+          key: lv2lint-${{ env.LV2LINT_COMMIT }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Build lv2lint
+        if: steps.lint.outputs.cache-hit != 'true'
+        run: |
+          git init -q "$RUNNER_TEMP/lv2lint-src"
+          git -C "$RUNNER_TEMP/lv2lint-src" remote add origin https://git.ventosus.ch/lv2lint
+          git -C "$RUNNER_TEMP/lv2lint-src" fetch -q --depth 1 origin "$LV2LINT_COMMIT"
+          git -C "$RUNNER_TEMP/lv2lint-src" checkout -q FETCH_HEAD
+          meson setup "$RUNNER_TEMP/lv2lint-build" "$RUNNER_TEMP/lv2lint-src" --prefix="$HOME/lv2lint" --buildtype=release
+          ninja -C "$RUNNER_TEMP/lv2lint-build" install
+          "$HOME/lv2lint/bin/lv2lint" -h || true
+      - run: cargo run -p cargo-mangue -- mangue bundle -p mangue-pluck --format lv2 --release --out target/lv2
+      - run: cargo run -p cargo-mangue -- mangue bundle -p mangue-duck --format lv2 --release --out target/lv2
+      - run: cargo run -p cargo-mangue -- mangue bundle -p mangue-divisions --format lv2 --release --out target/lv2
+      - name: Lint the bundles
+        run: scripts/lv2lint.sh "$HOME/lv2lint/bin/lv2lint" target/lv2
+
+  clap-macos:
+    name: The macOS .clap bundle (clap-validator, signature, host)
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      # The same clap-validator commit as the CLAP job in ci.yml.
+      CLAP_VALIDATOR_COMMIT: b2f1d9b79b1d264a5747f46707d72b1aa40a02ef
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Get clap-validator
+        run: |
+          git clone https://github.com/free-audio/clap-validator "$RUNNER_TEMP/clap-validator"
+          git -C "$RUNNER_TEMP/clap-validator" checkout "$CLAP_VALIDATOR_COMMIT"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/clap-validator/target
+          key: clap-validator-${{ env.CLAP_VALIDATOR_COMMIT }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Build clap-validator
+        run: cargo build --release --manifest-path "$RUNNER_TEMP/clap-validator/Cargo.toml"
+        env:
+          RUSTFLAGS: ""
+      # `cargo mangue validate` bundles each plugin as a macOS .clap bundle
+      # (a folder, signed ad hoc) and runs clap-validator on it, and fails
+      # if the validator reports a failed test.
+      - name: Validate the bundles
+        run: |
+          for crate in mangue-pluck mangue-duck mangue-divisions; do
+            cargo run -p cargo-mangue -- mangue validate -p "$crate" --format clap --release \
+              --out target/clap-bundles --clap-validator "$RUNNER_TEMP/clap-validator/target/release/clap-validator"
+          done
+      - name: The bundles are what a Mac host expects
+        run: |
+          ls -R target/clap-bundles | head -40
+          for bundle in target/clap-bundles/*.clap; do
+            test -d "$bundle"
+            plutil -lint "$bundle/Contents/Info.plist"
+            /usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$bundle/Contents/Info.plist"
+            /usr/libexec/PlistBuddy -c "Print :CFBundlePackageType" "$bundle/Contents/Info.plist"
+            # Signed, and the signature holds for every file of the bundle.
+            codesign --verify --strict --deep --verbose=2 "$bundle"
+            codesign --display --verbose=2 "$bundle" 2>&1 | grep -E "Identifier|Signature|flags"
+            lipo -archs "$bundle/Contents/MacOS/"*
+          done
+
+  pluginval:
+    name: pluginval (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            archive: pluginval_Linux.zip
+            sha256: 2e23d311c8c2664457b11be8f6cf4ed29cfdc08765c71c43934a1ed3360f118f
+          - os: windows-latest
+            archive: pluginval_Windows.zip
+            sha256: da158e918b60430c6a5223cd99cc2e746bda604e583258c400898caf4e95c523
+          - os: macos-latest
+            archive: pluginval_macOS.zip
+            sha256: d13c260110e9a1d375e9130e79d20439dcdc9f7d0cfcad74a29197dd78d84ac3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install a virtual X server and the libraries pluginval loads
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: |
+          # A package source of the image has answered 403 to `update` before.
+          sudo apt-get update || true
+          sudo apt-get install -y xvfb libasound2-dev libfreetype6 libx11-6 libxext6 libxcursor1 \
+            libxinerama1 libxrandr2 libcurl4-openssl-dev libgl1 libgl1-mesa-dri
+      # pluginval 2.0.0-beta3 (Tracktion), a prebuilt program: only its
+      # binary is run. The hash is the one GitHub shows for the release.
+      - name: Get pluginval
+        run: |
+          mkdir -p "$RUNNER_TEMP/pluginval"
+          curl -fsSL --retry 4 -o "$RUNNER_TEMP/pluginval.zip" \
+            "https://github.com/Tracktion/pluginval/releases/download/v2.0.0-beta3/${{ matrix.archive }}"
+          echo "${{ matrix.sha256 }}  $RUNNER_TEMP/pluginval.zip" > "$RUNNER_TEMP/pluginval.sha256"
+          if command -v sha256sum >/dev/null; then sha256sum -c "$RUNNER_TEMP/pluginval.sha256"; else shasum -a 256 -c "$RUNNER_TEMP/pluginval.sha256"; fi
+          if command -v unzip >/dev/null; then unzip -q "$RUNNER_TEMP/pluginval.zip" -d "$RUNNER_TEMP/pluginval"; else 7z x -y -o"$RUNNER_TEMP/pluginval" "$RUNNER_TEMP/pluginval.zip"; fi
+          find "$RUNNER_TEMP/pluginval" -maxdepth 3 | head -20
+      - name: Bundle the example plugins
+        run: |
+          formats=vst3
+          if [ "$RUNNER_OS" = macOS ]; then formats=vst3,au; fi
+          for crate in mangue-pluck mangue-duck mangue-divisions; do
+            cargo run -p cargo-mangue -- mangue bundle -p "$crate" --format "$formats" --release --out target/validated
+          done
+          ls -R target/validated | head -40
+      - name: Validate the VST 3 bundles
+        run: scripts/pluginval.sh "$RUNNER_TEMP/pluginval" target/validated vst3
+      - name: Validate the Audio Units
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          cp -R target/validated/*.component "$HOME/Library/Audio/Plug-Ins/Components/"
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          scripts/pluginval.sh "$RUNNER_TEMP/pluginval" "$HOME/Library/Audio/Plug-Ins/Components" component

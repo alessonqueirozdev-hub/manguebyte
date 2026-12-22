@@ -7,6 +7,71 @@ bad. Each entry names the commit it tested.
 
 ASIO is a trademark of Steinberg Media Technologies GmbH, registered in Europe and other countries.
 
+## Plugins from other makers, in CI, 22 December 2026
+
+**Setup.** The `Third-party plugins` workflow downloads free, redistributable
+plugins as binaries, checks each against the sha256 pinned in
+`scripts/third-party/plugins.txt`, and runs `plugin_probe`
+(`crates/manguebyte-host/examples/plugin_probe.rs`) on each bundle in a
+process of its own, so a crash is that bundle's. Only compiled files are
+loaded; no source of these plugins is read (ADR 0004). Linux, under `Xvfb`
+with a window manager, with editors opened; Windows without editors.
+
+| Plugin | Formats probed |
+|---|---|
+| Dexed 1.1.1 | CLAP, VST 3 |
+| Surge XT 1.3.4 | CLAP, VST 3, LV2 (and Surge XT Effects) |
+| LSP Plugins 1.2.37 (Linux) | CLAP, VST 3, LV2, 8 classes of each bundle |
+| x42 limiter 0.7.3, compressor 0.7.4, EQ 0.8.13, MIDI filter 0.7.7 (Linux) | LV2 |
+| setBfree 0.8.17 | LV2 |
+
+For each plugin the probe creates it, plays it at 44.1, 48 and 96 kHz with
+block sizes that are not powers of two (a chord into instruments, noise into
+effects, then silence), moves every parameter (up to 32) to its ends while
+it sounds, saves its state, changes the parameters and restores the state in
+the same instance and in a new one, and on Linux opens the editor twice
+inside an X window while audio runs. A failure is a crash, a failed load,
+creation, activation or restore, non-finite output, a failed block, or a
+state that does not come back; anything else is a warning in the job summary.
+
+**What worked.** On Linux, 16 bundles and 9 of the framework's own passed.
+Loading, scanning and processing at the three rates were clean for every
+plugin, with latency (x42 limiter: 56 to 128 frames by rate; Surge XT
+Effects: 32 frames) and tails reported, and speeds of 0.0 to 0.7 % of real
+time. Editors of Dexed, Surge XT and LSP Plugins (JUCE and their own
+toolkits) opened under `Xvfb` at their own sizes (913 by 569 for Surge XT,
+1085 by 841 for LSP) and drew.
+
+**What was found.**
+
+- Surge XT's CLAP takes a loaded state up only when audio next runs: right
+  after `load_state` none of 63 moved parameters read back their saved
+  value, and after one render all 63 did. The plugin defers it; the host
+  read the values live through `params.get_value`. The probe now runs audio
+  and reads again before calling it a failure, and says so in a warning.
+- LSP Plugins 1.2.37's VST 3 (Surge Filter Mono) dies with SIGFPE when it is
+  given a saved state before `setupProcessing`: under gdb the frames are
+  `lsp::dspu::Delay::set_delay` called from `surge_filter::update_settings`
+  called from `lsp::vst3::Wrapper::setState`, all inside the plugin's
+  library; the host's frame above it is `Vst3Plugin::load_state`, a single
+  `IComponent::setState` call. The probe sets a new instance up before
+  giving it a state (`--state-before-setup` asks for the other order) and
+  the bundle then passes. This is the plugin's fault, a division by zero
+  while its sample rate is still unknown; a host that gives a state before
+  setup would crash it.
+- setBfree is refused by `manguebyte_host::lv2` because it requires
+  `worker:schedule`, which the host does not give (TECH_DEBT item 78); it is
+  listed in `scripts/third-party/known-gaps.txt`.
+- With one gain parameter at the end of its range LSP's Artistic Delay and
+  Trigger reach +48 dBFS and Surge Filter +12 dBFS; that is what the
+  parameter asks for, and a warning, not a failure.
+- The editors of Dexed and Surge XT died with an Xlib `BadAtom` on a bare
+  `Xvfb`; they need a window manager (the job runs `openbox`).
+
+**Not tested here.** macOS and Audio Units from other makers (see the
+workflow's results for macOS), anything heard by a person, plugins that need
+a licence or a login, and the plugins' own file formats (presets, samples).
+
 ## REAPER 7.82, Windows 11, 14 October 2026
 
 **Setup.** REAPER 7.82 (evaluation licence) on Windows 11, audio through
@@ -71,3 +136,15 @@ now a step in [RELEASING.md](RELEASING.md).
 **Not tested here.** Working an editor's knobs in a host, the VST 3
 editors, Mangue Duck's editor, the bridge from an `https://` page or in
 another browser or DAW.
+
+## Owed by hand
+
+What CI cannot do and nobody has tried yet is listed, step by step, in
+[HAND_TESTS.md](HAND_TESTS.md): REAPER 7.82 on Windows (editors, the generic
+VST 3 view, the pitch wheel and sustain on other channels, bit-for-bit
+renders), a Linux DAW (the first LV2 host that did not come with the
+framework), a MIDI keyboard, WASAPI exclusive input and duplex, and an Android
+phone. The builds for them come from the *Hand-test builds* workflow as
+downloadable artifacts. Each result is written into this page as a section
+of its own, with the commit it tested, using the template at the end of
+HAND_TESTS.md.

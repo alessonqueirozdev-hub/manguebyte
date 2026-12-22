@@ -1733,7 +1733,7 @@ fn state_survives_a_round_trip_and_another_plugins_state_is_refused() {
     assert_eq!(
         value.as_slice(),
         b"manguebyte-plugin 1 org.manguebyte.test.level\n\
-          manguebyte-params 1\nlevel=2.5\nshape=0\nexplode=0\n\0"
+          manguebyte-params 2\nlevel=2.5\nshape=\"Sine\"\nexplode=0\n\0"
     );
 
     // Something else changes the level; restoring brings it back, and the
@@ -1772,6 +1772,14 @@ fn state_survives_a_round_trip_and_another_plugins_state_is_refused() {
             "a refused restore changed a value"
         );
     }
+
+    // A session saved before choices were saved by name holds an index, and
+    // still loads.
+    let old = b"manguebyte-plugin 1 org.manguebyte.test.level\n\
+                manguebyte-params 1\nlevel=1.25\nshape=2\nexplode=0\n\0";
+    assert_eq!(host.restore(&state(old, string)), LV2_STATE_SUCCESS);
+    assert_eq!(level_params().level.value(), 1.25);
+    assert_eq!(level_params().shape.index(), 2);
 
     // A host without the functions gets an error, not a crash.
     unsafe {

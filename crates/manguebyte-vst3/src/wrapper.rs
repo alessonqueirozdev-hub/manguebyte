@@ -529,6 +529,20 @@ impl Controls {
             }
         }
     }
+
+    /// Like [`set_normalized`](Self::set_normalized), but stores into the
+    /// parameter whether or not blocks are running: for a flush, when the
+    /// plugin is not being prepared or processed and nothing else will
+    /// deliver the value.
+    pub(crate) fn store_normalized(&self, index: usize, normalized: f64) {
+        let (Some(shown), Some(&(own, _))) = (self.shown.get(index), self.ids.get(index)) else {
+            return;
+        };
+        shown.store(normalized.clamp(0.0, 1.0), Ordering::Relaxed);
+        if let Some(param) = self.params.find_param(own) {
+            param.set_normalized(normalized);
+        }
+    }
 }
 
 /// One plugin as the host sees it.
@@ -971,6 +985,41 @@ impl<P: Plugin> Component<P> {
         }
     }
 
+    /// Sets the parameters a block with no audio and no running plugin
+    /// carries: the last point of each queue is the value that stands.
+    ///
+    /// # Safety
+    ///
+    /// `changes` must be the host's `IParameterChanges`, valid for the call,
+    /// or null.
+    unsafe fn apply_flushed_changes(&self, changes: *mut vst::IParameterChanges) {
+        use vst::{IParamValueQueueTrait, IParameterChangesTrait};
+        // SAFETY: the host's object, valid for this call, or null.
+        let Some(changes) = (unsafe { ComRef::from_raw(changes) }) else {
+            return;
+        };
+        // SAFETY: calls on the host's own object, with indices below the
+        // counts it just reported and out-pointers to our locals.
+        unsafe {
+            for index in 0..changes.getParameterCount() {
+                let Some(queue) = ComRef::from_raw(changes.getParameterData(index)) else {
+                    continue;
+                };
+                let Some(slot) = self.index_of(queue.getParameterId()) else {
+                    continue;
+                };
+                let count = queue.getPointCount();
+                let (mut offset, mut value) = (0i32, 0f64);
+                if count > 0
+                    && queue.getPoint(count - 1, &mut offset, &mut value) == kResultOk
+                    && !value.is_nan()
+                {
+                    self.controls.store_normalized(slot, value);
+                }
+            }
+        }
+    }
+
     /// Fills `audio.events` for the coming block from what the host sent.
     ///
     /// A block with no audio (`has_audio` false) is how a host delivers
@@ -1036,6 +1085,15 @@ impl<P: Plugin> Component<P> {
                         }
                         let offset = offset.max(0) as u32;
                         let kind = if let Some(param) = self.param(id) {
+                            // A NaN is not a value: the point is dropped
+                            // here, so that no plugin has to defend itself.
+                            // (An infinity is a position beyond the range,
+                            // and `normalized_to_plain` turns it into the
+                            // range's nearer end, as `midi_from_param` does
+                            // for a controller.)
+                            if value.is_nan() {
+                                continue;
+                            }
                             EventKind::ParamValue {
                                 param: param.param_id(),
                                 value: param.normalized_to_plain(value),
@@ -1819,6 +1877,16 @@ impl<P: Plugin> vst::IAudioProcessorTrait for Component<P> {
             // using the audio state while the component is active.
             let audio = unsafe { &mut *self.audio.get() };
             if !audio.prepared {
+                // A flush: a host with parameter changes to deliver and no
+                // audio to process may call `process` before the component
+                // is active (or after `setupProcessing` has unprepared it).
+                // Nothing runs, so the changes go straight to the
+                // parameters, as a controller's would.
+                if data.numSamples <= 0 {
+                    // SAFETY: the host's object, valid for this call.
+                    unsafe { self.apply_flushed_changes(data.inputParameterChanges) };
+                    return kResultOk;
+                }
                 return kResultFalse;
             }
 

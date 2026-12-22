@@ -424,6 +424,13 @@ of a run no budget touched.
 
 ### Fixed
 
+- A VST 3 plugin made with the framework answers a block with no audio and
+  no running component, which only carries parameter changes (what
+  pluginval's validator calls "Parameters Flush 2": `setupProcessing`, then
+  `process` with zero samples and no buses), with `kResultOk`, and keeps the
+  changes. It answered `kResultFalse`, which pluginval reported as "The
+  component failed to process without audio buffers!" for all three example
+  plugins on every system.
 - A NaN delay time no longer reaches a delay line's buffer index
   arithmetic (issue [#23](https://github.com/alessonqueirozdev-hub/manguebyte/issues/23),
   TECH_DEBT 29). `DelayLine::read` and the `Delay` setters clamped with
@@ -432,6 +439,23 @@ of a run no budget touched.
   sample, `Delay::set_time` takes a NaN as the shortest time,
   `set_feedback` as no feedback and `set_mix` as all dry, so a NaN from a
   modulator or a host parameter can no longer make every later output NaN.
+
+### Parameters and state
+
+- A choice saves the name of its option, not its index (TECH_DEBT item 14):
+  `Param::saved_name` and `Param::restore_name`, `ParamState::get_name`,
+  `set_name` and `names`, and `LoadReport::unmatched`. State with a name
+  has the header `manguebyte-params 2`; state without one is still written
+  as version 1. State saved with an index loads as before. An option that
+  was removed or renamed leaves the parameter as it was and is listed as
+  unmatched, and options with one name are saved by index.
+- The CLAP and VST 3 wrappers and `Harness::automate` drop a host's NaN
+  parameter value, and the CLAP wrapper a NaN or infinite modulation
+  amount, as the AU and LV2 wrappers did; an infinite position still acts as
+  the range's nearer end (TECH_DEBT item 55).
+- The allocation guard covers `ParamSmoother`, the change detector and the
+  reads and writes of every parameter type
+  (`crates/manguebyte-params/tests/realtime.rs`, TECH_DEBT item 3).
 
 ## [0.2.0] - 2026-11-12
 

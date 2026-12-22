@@ -913,6 +913,77 @@ fn automation_lands_on_its_frame_when_processing_in_place() {
     assert_eq!(tempo.load(Ordering::Relaxed), 97.0);
 }
 
+/// A host that only has parameter changes to deliver, and no audio to
+/// process, hands over buses with no channels (pluginval's validator calls
+/// this "Parameters Flush 2"). The block is a success, and the changes are
+/// not lost: a later block with audio hears them.
+#[test]
+fn a_block_whose_buses_have_no_channels_takes_its_parameter_changes() {
+    let (_guard, host) = level_host();
+    let changes = vec![(param_id(LEVEL), vec![(0, 0.5)])];
+    for frames in [0, 64] {
+        let processed = host.process(&mut [], frames, None, changes.clone(), vec![], None);
+        assert_eq!(processed.status, kResultOk, "{frames} frames, no channels");
+        assert_eq!(processed.heap_calls, 0, "process used the heap");
+    }
+    assert_eq!(level_params().level.value(), 2.0);
+    let processed = host.process(&mut stereo(1.0, 16), 16, None, vec![], vec![], None);
+    assert_eq!(processed.status, kResultOk);
+    assert_eq!(processed.output[0], vec![2.0; 16]);
+}
+
+/// pluginval's validator ("Parameters Flush 2") calls `setupProcessing` and
+/// then `process` with no audio at all before activating the component
+/// again. That is a flush, and it succeeds: the parameter changes it carries
+/// are not lost.
+#[test]
+fn a_flush_before_the_component_is_prepared_succeeds_and_keeps_the_changes() {
+    let (_guard, host) = level_host();
+    let mut setup = vst::ProcessSetup {
+        processMode: vst::ProcessModes_::kRealtime as i32,
+        symbolicSampleSize: vst::SymbolicSampleSizes_::kSample32 as i32,
+        maxSamplesPerBlock: 64,
+        sampleRate: 48_000.0,
+    };
+    unsafe { assert_eq!(host.processor.setupProcessing(&mut setup), kResultOk) };
+    let changes = vec![(param_id(LEVEL), vec![(0, 0.25), (0, 0.5)])];
+    let processed = host.process(&mut [], 0, None, changes, vec![], None);
+    assert_eq!(processed.status, kResultOk);
+    assert_eq!(level_params().level.value(), 2.0);
+
+    // With samples to process, an unprepared component still refuses.
+    let processed = host.process(&mut stereo(1.0, 16), 16, None, vec![], vec![], None);
+    assert_eq!(processed.status, kResultFalse);
+}
+
+#[test]
+fn a_value_that_is_not_a_number_never_reaches_the_plugin() {
+    // The wrapper drops a NaN from the host (TECH_DEBT item 55): the
+    // plugin's own gain follows events alone, so one that got through would
+    // turn the output into NaN or silence it.
+    let (_guard, host) = level_host();
+    let mut audio = stereo(1.0, 64);
+    let changes = vec![(
+        param_id(LEVEL),
+        vec![(10, f64::NAN), (20, f64::NAN), (40, 0.5)],
+    )];
+    let processed = host.process(&mut audio, 64, None, changes, vec![], None);
+
+    assert_eq!(processed.status, kResultOk);
+    assert_eq!(processed.heap_calls, 0, "process used the heap");
+    for channel in &processed.output {
+        assert_eq!(&channel[..40], &[1.0; 40]);
+        assert_eq!(&channel[40..], &[2.0; 24]);
+    }
+    assert_eq!(level_params().level.value(), 2.0);
+
+    // The same in a block with no audio, which stores the values itself.
+    let before = level_params().level.value();
+    let changes = vec![(param_id(LEVEL), vec![(0, f64::NAN), (1, f64::NAN)])];
+    host.process(&mut stereo(1.0, 8), 0, None, changes, vec![], None);
+    assert_eq!(level_params().level.value(), before);
+}
+
 #[test]
 fn what_the_controller_is_told_does_not_disturb_running_automation() {
     let (_guard, host) = level_host();

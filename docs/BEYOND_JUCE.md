@@ -176,6 +176,11 @@ The guard has already earned its place. On macOS it reported one heap call
 inside `process`: a test plugin was recording a value through a standard
 mutex, which on that platform allocates the first time it is locked.
 
+The guard also covers the parameters themselves: `ParamSmoother` in every
+style, the change detector, and every read and write of a parameter's value,
+including values a host should not send
+([`realtime.rs`](../crates/manguebyte-params/tests/realtime.rs)).
+
 **Limit.** This is a test that runs, not a property the compiler proves. It
 catches heap use on the paths the tests exercise, and it does not detect a
 lock that never allocates. Checking this at compile time is a goal listed in
@@ -314,14 +319,29 @@ Saving reads the atomics; loading writes them. There is one copy of each
 value, so state cannot go stale, and the compiler rejects code that would
 share anything else between threads without synchronisation. Saved state
 holds real values keyed by identifier, so a range can be reshaped in a later
-version without changing how an old session sounds.
+version without changing how an old session sounds. A choice (a waveform, a
+mode) saves the name of its option and not its index, so options can be
+reordered, added or removed without changing what an old session means; a
+session saved with an index still loads.
+
+A host's NaN is dropped where it enters the CLAP and VST 3 wrappers (as the
+AU and LV2 wrappers do), so a plugin never has to defend itself against a
+NaN the host sent; an infinite position acts as the range's nearer end.
 
 **Check it.** `state_from_another_version_loads_as_far_as_it_can` and
-`params_are_shareable_across_threads` in the parameters crate.
+`params_are_shareable_across_threads` in the parameters crate;
+`a_choice_is_saved_by_name_so_reordering_its_options_keeps_old_sessions`,
+`state_saved_with_an_index_before_names_were_saved_still_loads` and
+`an_option_that_is_gone_leaves_the_choice_as_it_was_and_is_reported` in
+[`set.rs`](../crates/manguebyte-params/src/set.rs); and
+`a_value_that_is_not_a_number_never_reaches_the_plugin` in both
+[`extensions.rs`](../crates/manguebyte-clap/tests/extensions.rs) (CLAP) and
+[`abi.rs`](../crates/manguebyte-vst3/tests/abi.rs) (VST 3).
 
 **Limit.** This covers parameters. Larger state, such as a loaded sample, has
 a documented pattern (build off-thread, hand over through a queue) but no
-ready-made type yet.
+ready-made type yet. An option that is renamed counts as removed: the choice
+keeps its value and the load report lists it as unmatched.
 
 ## 9. Licence
 
@@ -412,11 +432,17 @@ refused at run time, not at compile time. "Main thread" means the thread
 that created the plugin; the types do not check that it is the program's
 main thread. At most 4,096 events per call; the rest are counted. No
 modulation is sent to VST 3 plugins. Tested with the framework's own
-plugins and deliberately misbehaving test plugins, not yet with plugins
-from other vendors; the editors of hosted CLAP and VST 3 plugins open in
-tests on Windows and, under `Xvfb`, on Linux, and no LV2 or AU editor is hosted. Scanning lists CLAP and
-VST 3 files out of process and LV2 bundles from their Turtle files, and has
-not met plugins from other vendors either.
+plugins and deliberately misbehaving test plugins and, in CI on Linux,
+Windows and macOS, with free plugins from other makers (Dexed, Surge XT,
+LSP Plugins, the x42 plugins, setBfree) loaded as pinned binaries: they
+are scanned, instantiated, played at three sample rates with odd block
+sizes, swept, saved and restored, and their editors opened under `Xvfb`
+on Linux. That is a check that nothing crashes or goes non-finite, not a
+listening test, and no Audio Unit from another maker is hosted yet. The
+editors of hosted CLAP and VST 3 plugins open in tests on Windows and,
+under `Xvfb`, on Linux, and no LV2 or AU editor is hosted. Scanning lists
+CLAP and VST 3 files out of process and LV2 bundles from their Turtle
+files.
 
 ## 12. Loudness, true peak and broadcast meters, ready to use
 
@@ -851,8 +877,9 @@ it has, and Manguebyte does not:
 - a complete GUI toolkit, with plugin editor windows on macOS and Linux as
   well as Windows, and application windows on macOS (Manguebyte's editors
   open on Windows, macOS and Linux, on macOS only in CI's runner tests, on
-  Linux only in `Xvfb` tests, and in no DAW; it has no application windows
-  on macOS);
+  Linux only in `Xvfb` tests, and in no DAW yet: the steps and the builds to
+  try them in REAPER and in a Linux DAW are ready in
+  [HAND_TESTS.md](HAND_TESTS.md); it has no application windows on macOS);
 - the AUv3 and AAX plugin formats, and Audio Units checked in real hosts
   (Manguebyte's AUv2 wrapper has only its own tests and `auval` in CI);
 - the editors of hosted plugins on every system and in every format
@@ -860,7 +887,8 @@ it has, and Manguebyte does not:
   them, but opens only CLAP and VST 3 editors, on Windows, macOS and
   Linux, tried in no DAW);
 - iOS and Android (Manguebyte's audio and device crates are built for both
-  in CI, but not run on a device);
+  in CI, but not run on a device; the Android steps are in
+  [HAND_TESTS.md](HAND_TESTS.md), iOS has no application to test from);
 - documentation, tutorials and a large community.
 
 [JUCE_PARITY.md](JUCE_PARITY.md) tracks that gap module by module, and
