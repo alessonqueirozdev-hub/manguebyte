@@ -619,4 +619,34 @@ mod tests {
             assert!(read.same(&value), "{out}");
         }
     }
+
+    /// As in the binary form: a next id at the end of `u64` is brought down,
+    /// so the edit that follows cannot overflow or reuse an id.
+    #[test]
+    fn a_next_id_at_the_end_of_u64_does_not_break_the_next_edit() {
+        let mut tree = NodeTree::new("root");
+        tree.children.push(NodeTree::new("leaf"));
+        let text = Document::from_tree(tree).unwrap().to_text();
+        let mut changed = String::new();
+        for line in text.lines() {
+            if line.starts_with("next ") {
+                changed.push_str(&format!("next {}\n", u64::MAX));
+            } else {
+                changed.push_str(line);
+                changed.push('\n');
+            }
+        }
+        assert!(changed.contains(&u64::MAX.to_string()), "{text}");
+        let (mut document, _) = Document::from_text(&changed).unwrap();
+        let first = document
+            .edit("Add", |tx| tx.insert_child(tx.root(), 0, "a"))
+            .unwrap();
+        let second = document
+            .edit("Add", |tx| tx.insert_child(tx.root(), 0, "b"))
+            .unwrap();
+        let leaf = document.children(NodeId::ROOT)[2];
+        assert!(first != second && first != leaf && second != leaf);
+        assert!(first != NodeId::ROOT && second != NodeId::ROOT);
+        assert!(Document::from_text(&document.to_text()).is_ok());
+    }
 }

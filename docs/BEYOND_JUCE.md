@@ -40,6 +40,7 @@ says where. Nothing here contains JUCE code: see
 | [Instruments ready to play](#16-instruments-ready-to-play-measured-in-tests) | Classes to build an instrument from; none ready to play | Synthesised and modelled instruments and drum kits, their tuning and spectra measured in tests | [`instruments`](../crates/manguebyte-dsp/src/instruments) |
 | [Changing the audio device](#17-changing-the-audio-device-in-the-middle-of-a-song) | The device stops, and the callback is prepared again for the next one | Prepared once; the output changes under the engine with a crossfade or a short faded gap, the engine's output the same bit for bit | [`hotswap.rs`](../crates/manguebyte-devices/tests/hotswap.rs) |
 | [Overload](#18-instruments-that-play-less-rather-than-glitch-under-overload) | The load is measured and reported | A budget learnt from each block's time, which the framework's instruments spend by thinning voices; offline renders whole | [`governed.rs`](../crates/manguebyte-dsp/tests/governed.rs) |
+| [Hostile files, slowdowns and dependencies](#19-hostile-files-slowdowns-and-dependencies-are-checked-in-ci) | Not compared | Every file parser fuzzed in CI; a slowdown past 1.5x fails CI; dependencies checked against the RustSec database | [`fuzz`](../fuzz), [`perf.rs`](../crates/manguebyte/examples/perf.rs), [`deny.toml`](../deny.toml) |
 
 ## 1. Automation on the exact sample
 
@@ -170,6 +171,11 @@ state restore.
 The guard has already earned its place. On macOS it reported one heap call
 inside `process`: a test plugin was recording a value through a standard
 mutex, which on that platform allocates the first time it is locked.
+
+The guard also covers the parameters themselves: `ParamSmoother` in every
+style, the change detector, and every read and write of a parameter's value,
+including values a host should not send
+([`realtime.rs`](../crates/manguebyte-params/tests/realtime.rs)).
 
 **Limit.** This is a test that runs, not a property the compiler proves. It
 catches heap use on the paths the tests exercise, and it does not detect a
@@ -309,14 +315,29 @@ Saving reads the atomics; loading writes them. There is one copy of each
 value, so state cannot go stale, and the compiler rejects code that would
 share anything else between threads without synchronisation. Saved state
 holds real values keyed by identifier, so a range can be reshaped in a later
-version without changing how an old session sounds.
+version without changing how an old session sounds. A choice (a waveform, a
+mode) saves the name of its option and not its index, so options can be
+reordered, added or removed without changing what an old session means; a
+session saved with an index still loads.
+
+A host's NaN is dropped where it enters the CLAP and VST 3 wrappers (as the
+AU and LV2 wrappers do), so a plugin never has to defend itself against a
+NaN the host sent; an infinite position acts as the range's nearer end.
 
 **Check it.** `state_from_another_version_loads_as_far_as_it_can` and
-`params_are_shareable_across_threads` in the parameters crate.
+`params_are_shareable_across_threads` in the parameters crate;
+`a_choice_is_saved_by_name_so_reordering_its_options_keeps_old_sessions`,
+`state_saved_with_an_index_before_names_were_saved_still_loads` and
+`an_option_that_is_gone_leaves_the_choice_as_it_was_and_is_reported` in
+[`set.rs`](../crates/manguebyte-params/src/set.rs); and
+`a_value_that_is_not_a_number_never_reaches_the_plugin` in both
+[`extensions.rs`](../crates/manguebyte-clap/tests/extensions.rs) (CLAP) and
+[`abi.rs`](../crates/manguebyte-vst3/tests/abi.rs) (VST 3).
 
 **Limit.** This covers parameters. Larger state, such as a loaded sample, has
 a documented pattern (build off-thread, hand over through a queue) but no
-ready-made type yet.
+ready-made type yet. An option that is renamed counts as removed: the choice
+keeps its value and the load report lists it as unmatched.
 
 ## 9. Licence
 
@@ -741,6 +762,53 @@ is one tier of one unit, so a synth of them only counts voices whatever
 each costs. The Audio Unit and LV2 wrappers do not mark an offline render
 yet, and `manguebyte-host` does not pass the mark on to plugins it hosts.
 [TECH_DEBT.md](TECH_DEBT.md) item 111 lists the rest.
+
+## 19. Hostile files, slowdowns and dependencies are checked in CI
+
+**The problem.** A file parser meets bytes someone else made, a processor
+that gets 30% slower is heard as a dropout on a machine that was barely
+keeping up, and a dependency can be found vulnerable years after it was
+added. None of the three shows up in a test that runs once on good input.
+
+**In Manguebyte.** This section does not compare with JUCE: it says what
+Manguebyte checks, and how.
+
+- **Fuzzing.** [`fuzz/`](../fuzz) holds sixteen coverage-guided fuzz targets
+  (libFuzzer, through `cargo fuzz`): the WAV, AIFF, FLAC, MP3, Vorbis and
+  Opus readers, the format-detecting streaming reader, peak caches, Standard
+  MIDI Files, MIDI-CI, MIDI streams and UMP, SFZ, both forms of a state
+  document, a plugin's saved parameter state, OSC packets and LV2's Turtle.
+  A CI job runs each for half a minute on every change, from a corpus seeded
+  with the formats' test files and with what the framework's own writers
+  produce, and keeps what it finds interesting for the next run. The same
+  functions run on stable Rust in the ordinary test job, over the seeds, over
+  damaged copies of them, and over every input that ever made a target fail
+  (`fuzz/regressions`), so a bug a fuzzer found stays fixed.
+- **Benchmarks.** `cargo run --release --example perf` times filters,
+  the FFT, convolution, an oversampler, a reverb, thirty-two sampler voices
+  and a graph. Each is its fastest of nine rounds, divided by a fixed loop
+  timed in the same run, and compared with
+  [`benchmarks/baseline.json`](../benchmarks/baseline.json); the CI job fails
+  when something costs 1.5 times its baseline, and keeps the whole run as an
+  artifact.
+- **Advisories.** `cargo deny check advisories` runs in CI on every change,
+  and every week, against the RustSec database: vulnerabilities and yanked
+  versions fail it, and an advisory is ignored only by name, with a reason,
+  in [`deny.toml`](../deny.toml).
+
+**Check it.** `cargo test --manifest-path fuzz/Cargo.toml` runs the targets
+over the seeds and the regressions; `bash fuzz/run.sh 30` fuzzes them (it
+needs a nightly toolchain and `cargo install cargo-fuzz`). The `perf` job's
+artifact shows the numbers of a run. The `advisories` job shows the database
+it checked against.
+
+**Limit.** Half a minute a target finds shallow bugs; it is a net under
+changes, not a campaign (run `fuzz/run.sh` with more seconds for that). The
+decoders that call the system's codecs (AAC, ALAC, WMA) and the plugin
+formats' own hosts are not fuzzed. The benchmarks are one machine type's
+numbers, scaled by a loop that does not stand for SIMD or memory speed, so
+the tolerance is wide and a slowdown under half again is not seen; they do
+not prove anything about another processor.
 
 ## Where JUCE is ahead
 

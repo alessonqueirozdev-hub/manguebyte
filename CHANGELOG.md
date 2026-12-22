@@ -362,6 +362,42 @@ of a run no budget touched.
   `set_feedback` as no feedback and `set_mix` as all dry, so a NaN from a
   modulator or a host parameter can no longer make every later output NaN.
 
+### Parameters and state
+
+- A choice saves the name of its option, not its index (TECH_DEBT item 14):
+  `Param::saved_name` and `Param::restore_name`, `ParamState::get_name`,
+  `set_name` and `names`, and `LoadReport::unmatched`. State with a name
+  has the header `manguebyte-params 2`; state without one is still written
+  as version 1. State saved with an index loads as before. An option that
+  was removed or renamed leaves the parameter as it was and is listed as
+  unmatched, and options with one name are saved by index.
+- The CLAP and VST 3 wrappers and `Harness::automate` drop a host's NaN
+  parameter value, and the CLAP wrapper a NaN or infinite modulation
+  amount, as the AU and LV2 wrappers did; an infinite position still acts as
+  the range's nearer end (TECH_DEBT item 55).
+- The allocation guard covers `ParamSmoother`, the change detector and the
+  reads and writes of every parameter type
+  (`crates/manguebyte-params/tests/realtime.rs`, TECH_DEBT item 3).
+
+### Checks in CI
+
+- Fuzz targets for every parser of bytes someone else made (`fuzz/`,
+  TECH_DEBT item 2): audio files, peak caches, MIDI files and streams,
+  SFZ, state documents, saved parameter state, OSC and LV2 Turtle. A CI job
+  fuzzes each for 30 s from a seeded, cached corpus; another replays the
+  seeds and every input that once failed on stable. Its first find: a saved
+  document could name a node id or a next id at the end of `u64`, and the
+  next edit overflowed (in a build without overflow checks it wrapped round
+  to the root's id). Such ids are now renumbered and the next id brought
+  down to a limit when a document is loaded.
+- Benchmarks in CI (item 4): `cargo run --release -p manguebyte --example
+  perf --no-default-features --features sampler` times filters, the FFT,
+  convolution, an oversampler, a reverb, sampler voices and a graph against
+  `benchmarks/baseline.json`; the `perf` job fails at 1.5 times a baseline
+  and keeps its numbers as an artifact.
+- `cargo deny` also checks security advisories (item 5), on every change
+  and every week.
+
 ## [0.2.0] - 2026-11-12
 
 The second release on crates.io: 27 crates, two of them new,
