@@ -36,7 +36,9 @@ enum Payload {
     Data(Vec<u8>),
     Number(i64),
     Dictionary(Vec<(CFTypeRef, CFTypeRef)>),
-    Array(Vec<CFTypeRef>),
+    /// The values, and whether the array holds a reference to each (made
+    /// with the type callbacks) or only their addresses (made with none).
+    Array(Vec<CFTypeRef>, bool),
 }
 
 struct Object {
@@ -87,7 +89,7 @@ pub unsafe fn CFRelease(cf: CFTypeRef) {
                 }
             }
         }
-        Payload::Array(values) => {
+        Payload::Array(values, true) => {
             for value in values {
                 // SAFETY: the array held a reference to each.
                 unsafe { CFRelease(value) };
@@ -339,21 +341,26 @@ pub unsafe fn CFArrayCreate(
     _allocator: CFAllocatorRef,
     values: *const *const c_void,
     numValues: CFIndex,
-    _callBacks: *const CFArrayCallBacks,
+    callBacks: *const CFArrayCallBacks,
 ) -> CFArrayRef {
     let Ok(count) = usize::try_from(numValues) else {
         return std::ptr::null();
     };
+    // No callbacks: the array keeps the addresses and nothing else.
+    let retains = !callBacks.is_null();
     let mut held = Vec::with_capacity(count);
     for index in 0..count {
-        // SAFETY: the caller passes `numValues` live objects.
+        // SAFETY: the caller passes `numValues` values, live objects if it
+        // passes callbacks.
         unsafe {
             let value = values.add(index).read();
-            CFRetain(value);
+            if retains {
+                CFRetain(value);
+            }
             held.push(value);
         }
     }
-    create(ARRAY, Payload::Array(held))
+    create(ARRAY, Payload::Array(held, retains))
 }
 
 /// What an array made here holds, for the tests.
@@ -364,7 +371,7 @@ pub unsafe fn CFArrayCreate(
 pub unsafe fn array_values(array: CFArrayRef) -> Vec<CFTypeRef> {
     // SAFETY: per this function's contract.
     match unsafe { object(array) }.map(|found| &found.payload) {
-        Some(Payload::Array(values)) => values.clone(),
+        Some(Payload::Array(values, _)) => values.clone(),
         _ => Vec::new(),
     }
 }

@@ -25,7 +25,7 @@ use manguebyte_dsp::{ProcessContext, ProcessSpec};
 use manguebyte_midi::MidiMessage;
 use manguebyte_params::{BoolParam, ChoiceParam, FloatParam, FloatRange, Param, param_set};
 use manguebyte_plugin::output::OutputBuffer;
-use manguebyte_plugin::{AudioLayout, Harness, Plugin, PluginInfo, PluginKind, Tail};
+use manguebyte_plugin::{AudioLayout, Harness, Plugin, PluginInfo, PluginKind, Preset, Tail};
 
 // --- Watching the heap ---------------------------------------------------------
 
@@ -1766,6 +1766,300 @@ fn the_present_preset_is_kept_and_travels_with_the_state() {
         CFRelease(preset.presetName);
         CFRelease(saved);
     }
+}
+
+// --- Factory presets ------------------------------------------------------------
+
+/// `Fx` again, with factory presets: one that is the defaults, one that sets
+/// two parameters, and one that sets two others and leaves the mode to its
+/// default.
+struct Voiced(Fx);
+
+impl Plugin for Voiced {
+    const INFO: PluginInfo = PluginInfo {
+        id: "org.manguebyte.test.fx-presets",
+        name: "Fx presets",
+        ..Fx::INFO
+    };
+    const LAYOUT: AudioLayout = Fx::LAYOUT;
+    const PRESETS: &'static [Preset] = &[
+        Preset::new("Plain", &[]),
+        Preset::new("Boosted key", &[("gain", 2.5), ("mode", 1.0)]),
+        Preset::new("Muted", &[("mute", 1.0), ("gain", 0.5)]),
+    ];
+    type Params = FxParams;
+
+    fn new() -> Self {
+        Self(Fx::new())
+    }
+    fn params(&self) -> Arc<FxParams> {
+        self.0.params()
+    }
+    fn prepare(&mut self, spec: &ProcessSpec) {
+        self.0.prepare(spec);
+    }
+    fn process(&mut self, buffer: &mut AudioBuffer<f32>, context: &ProcessContext<'_, f32>) {
+        self.0.process(buffer, context);
+    }
+}
+
+/// The unit's `(number, name)` of the present preset, the name released.
+fn present(unit: &Host) -> (i32, String) {
+    let preset = unit
+        .get::<AUPreset>(kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0)
+        .unwrap();
+    let name = text_of(preset.presetName);
+    // SAFETY: the reference the unit handed over.
+    unsafe { CFRelease(preset.presetName) };
+    (preset.presetNumber, name)
+}
+
+fn set_present(unit: &Host, number: i32, name: Option<&str>) -> OSStatus {
+    let name = name.map(new_string);
+    let given = AUPreset {
+        presetNumber: number,
+        presetName: name.unwrap_or(ptr::null()),
+    };
+    let status = unit.set(
+        kAudioUnitProperty_PresentPreset,
+        kAudioUnitScope_Global,
+        0,
+        &given,
+    );
+    if let Some(name) = name {
+        // SAFETY: the test's own reference.
+        unsafe { CFRelease(name) };
+    }
+    status
+}
+
+#[test]
+fn a_unit_with_no_factory_presets_has_no_property_for_them() {
+    let _serial = serial();
+    let global = kAudioUnitScope_Global;
+    let fx = Host::new::<Fx>();
+    assert_eq!(
+        fx.info(kAudioUnitProperty_FactoryPresets, global, 0),
+        Err(kAudioUnitErr_InvalidProperty)
+    );
+    assert_eq!(
+        fx.get::<CFArrayRef>(kAudioUnitProperty_FactoryPresets, global, 0),
+        Err(kAudioUnitErr_InvalidProperty)
+    );
+    // Any number is still a user's, as it was.
+    assert_eq!(set_present(&fx, 40, Some("Mine")), noErr);
+    assert_eq!(present(&fx), (40, "Mine".into()));
+}
+
+#[test]
+fn the_factory_presets_are_listed_with_their_numbers_and_names() {
+    let _serial = serial();
+    let global = kAudioUnitScope_Global;
+    let unit = Host::new::<Voiced>();
+    assert_eq!(
+        unit.info(kAudioUnitProperty_FactoryPresets, global, 0),
+        Ok((size_of::<CFArrayRef>() as u32, false))
+    );
+    assert_eq!(
+        unit.info(kAudioUnitProperty_FactoryPresets, kAudioUnitScope_Input, 0),
+        Err(kAudioUnitErr_InvalidScope)
+    );
+    // Read only.
+    assert_eq!(
+        unit.set(
+            kAudioUnitProperty_FactoryPresets,
+            global,
+            0,
+            &ptr::null::<c_void>()
+        ),
+        kAudioUnitErr_PropertyNotWritable
+    );
+
+    let list = unit
+        .get::<CFArrayRef>(kAudioUnitProperty_FactoryPresets, global, 0)
+        .unwrap();
+    assert!(!list.is_null());
+    #[cfg(not(target_os = "macos"))]
+    {
+        // SAFETY: an array the unit made.
+        let items = unsafe { manguebyte_au::fake_cf::array_values(list) };
+        // The array holds pointers to the unit's own `AUPreset`s and keeps
+        // no reference to them: the host releases the array and nothing
+        // else, and the presets stay readable.
+        // SAFETY: the array the unit gave, released once.
+        unsafe { CFRelease(list) };
+        let read: Vec<(i32, String)> = items
+            .iter()
+            .map(|&item| {
+                // SAFETY: a pointer to one of the unit's presets, which live
+                // as long as the unit.
+                let preset = unsafe { *item.cast::<AUPreset>() };
+                (preset.presetNumber, text_of(preset.presetName))
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (0, "Plain".into()),
+                (1, "Boosted key".into()),
+                (2, "Muted".into())
+            ]
+        );
+        // Asked again, the same presets, at the same addresses.
+        let again = unit
+            .get::<CFArrayRef>(kAudioUnitProperty_FactoryPresets, global, 0)
+            .unwrap();
+        // SAFETY: an array the unit made, then released.
+        unsafe {
+            assert_eq!(manguebyte_au::fake_cf::array_values(again), items);
+            CFRelease(again);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    // SAFETY: the array the unit gave, released once.
+    unsafe {
+        CFRelease(list);
+    }
+}
+
+#[test]
+fn setting_the_present_preset_to_a_factory_number_loads_it() {
+    let _serial = serial();
+    let global = kAudioUnitScope_Global;
+    let unit = Host::new::<Voiced>();
+    let values = |unit: &Host| [GAIN, MODE, MUTE].map(|param| unit.parameter(param).unwrap());
+    // A new unit holds the defaults, which are what "Plain" says.
+    assert_eq!(values(&unit), [1.0, 0.0, 0.0]);
+    assert_eq!(present(&unit), (0, "Plain".into()));
+
+    HEARD.lock().unwrap().clear();
+    let add: AddListener = unit.method(kAudioUnitAddPropertyListenerSelect);
+    // SAFETY: the method, with a listener that outlives the unit.
+    let status = unsafe {
+        add(
+            unit.this,
+            kAudioUnitProperty_PresentPreset,
+            Some(listener),
+            7 as *mut c_void,
+        )
+    };
+    assert_eq!(status, noErr);
+
+    // Whatever name the host gives, the factory preset's is the unit's.
+    assert_eq!(set_present(&unit, 1, Some("Whatever")), noErr);
+    assert_eq!(values(&unit), [2.5, 1.0, 0.0]);
+    assert_eq!(present(&unit), (1, "Boosted key".into()));
+    assert_eq!(
+        *HEARD.lock().unwrap(),
+        [(kAudioUnitProperty_PresentPreset, global, 0, 7)],
+        "the listeners hear it once"
+    );
+
+    // A parameter the preset does not name goes to its default.
+    assert_eq!(set_present(&unit, 2, None), noErr);
+    assert_eq!(values(&unit), [0.5, 0.0, 1.0]);
+    assert_eq!(present(&unit), (2, "Muted".into()));
+    assert_eq!(HEARD.lock().unwrap().len(), 2);
+
+    // A number with no preset is refused, and changes nothing and tells
+    // no one.
+    for number in [3, 99, i32::MAX] {
+        assert_eq!(
+            set_present(&unit, number, Some("Nowhere")),
+            kAudioUnitErr_InvalidPropertyValue
+        );
+    }
+    assert_eq!(values(&unit), [0.5, 0.0, 1.0]);
+    assert_eq!(present(&unit), (2, "Muted".into()));
+    assert_eq!(HEARD.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_users_preset_keeps_its_name_and_a_changed_unit_is_no_factory_preset() {
+    let _serial = serial();
+    let unit = Host::new::<Voiced>();
+    assert_eq!(set_present(&unit, 1, None), noErr);
+
+    // A negative number is a user's: only the name is kept, and no values
+    // change.
+    assert_eq!(set_present(&unit, -1, Some("My sound")), noErr);
+    assert_eq!(
+        [GAIN, MODE, MUTE].map(|param| unit.parameter(param).unwrap()),
+        [2.5, 1.0, 0.0]
+    );
+    // Those are the values of "Boosted key", which is what is reported.
+    assert_eq!(present(&unit), (1, "Boosted key".into()));
+
+    // Moved away from every factory preset, it is the user's again.
+    assert_eq!(unit.set_parameter(GAIN, 3.0), noErr);
+    assert_eq!(present(&unit), (-1, "My sound".into()));
+    assert_eq!(set_present(&unit, -7, Some("Other")), noErr);
+    assert_eq!(present(&unit), (-7, "Other".into()));
+
+    // The state carries the name of what is reported.
+    assert_eq!(set_present(&unit, 2, None), noErr);
+    let saved = unit
+        .get::<CFPropertyListRef>(kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0)
+        .unwrap();
+    // SAFETY: the dictionary the unit made, and CoreFoundation's functions.
+    unsafe {
+        let key = new_string("name");
+        assert_eq!(text_of(CFDictionaryGetValue(saved, key)), "Muted");
+        CFRelease(key);
+    }
+    // A unit given that state holds the values of "Muted", so it is there.
+    let other = Host::new::<Voiced>();
+    assert_eq!(
+        other.set(
+            kAudioUnitProperty_ClassInfo,
+            kAudioUnitScope_Global,
+            0,
+            &saved
+        ),
+        noErr
+    );
+    assert_eq!(present(&other), (2, "Muted".into()));
+    // SAFETY: the dictionary the unit handed over.
+    unsafe { CFRelease(saved) };
+}
+
+#[test]
+fn a_preset_loaded_while_rendering_reaches_the_plugin_in_the_next_render() {
+    let _serial = serial();
+    let unit = Host::new::<Voiced>();
+    let input = signal(2, 256, 0.05);
+    let mut main = Feed {
+        audio: input.clone(),
+        position: 0,
+    };
+    let mut side = Feed {
+        audio: AudioBuffer::<f32>::new(1, 256),
+        position: 0,
+    };
+    assert_eq!(unit.feed(0, &mut main), noErr);
+    assert_eq!(unit.feed(1, &mut side), noErr);
+    assert_eq!(unit.simple(kAudioUnitInitializeSelect), noErr);
+
+    let mut output = AudioBuffer::<f32>::new(2, 256);
+    assert_eq!(unit.render(64, &mut output, 0, false), noErr);
+    assert_eq!(output.channel(0)[..64], input.channel(0)[..64]);
+
+    assert_eq!(set_present(&unit, 1, None), noErr);
+    assert_eq!(unit.render(64, &mut output, 64, false), noErr);
+    let expected: Vec<f32> = input.channel(0)[64..128]
+        .iter()
+        .map(|sample| sample * 2.5)
+        .collect();
+    assert_eq!(output.channel(0)[64..128], expected[..]);
+
+    assert_eq!(set_present(&unit, 2, None), noErr);
+    assert_eq!(unit.render(64, &mut output, 128, false), noErr);
+    assert!(
+        output.channel(0)[128..192]
+            .iter()
+            .all(|&sample| sample == 0.0)
+    );
+    assert_eq!(unit.simple(kAudioUnitUninitializeSelect), noErr);
 }
 
 // --- MIDI output ---------------------------------------------------------------

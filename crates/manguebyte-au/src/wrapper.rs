@@ -50,7 +50,8 @@ use manguebyte_params::{Param, ParamSet};
 use manguebyte_plugin::output::{OutputBuffer, OutputProtocol, OutputTranslator};
 use manguebyte_plugin::{
     AudioLayout, AuxOutputs, ParamWatcher, Plugin, PluginKind, Tail, Timing, TimingChanges,
-    load_state, offered_layouts, plugin_info, save_state,
+    apply_preset, current_preset, load_state, offered_layouts, plugin_info, save_state,
+    validate_presets,
 };
 
 use crate::cf::{self, Owned};
@@ -207,6 +208,52 @@ struct Preset {
     name: Option<Owned>,
 }
 
+/// The plugin's factory presets as `kAudioUnitProperty_FactoryPresets`
+/// hands them out: one `AUPreset` for each, numbered by its index, with a
+/// name of the unit's own. The host gets pointers to these, and the array it
+/// is given does not retain them, so they live as long as the unit.
+struct Factory {
+    /// The names `presets` point at.
+    _names: Box<[Owned]>,
+    presets: Box<[AUPreset]>,
+}
+
+impl Factory {
+    /// The factory presets of `P`, or `None` if it has none, or if
+    /// CoreFoundation could not make a name.
+    fn of<P: Plugin>() -> Option<Self> {
+        let names: Option<Vec<Owned>> = P::PRESETS
+            .iter()
+            .map(|preset| cf::string(preset.name))
+            .collect();
+        let names = names.filter(|names| !names.is_empty())?;
+        let presets = names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| AUPreset {
+                presetNumber: i32::try_from(index).unwrap_or(i32::MAX),
+                presetName: name.as_ptr(),
+            })
+            .collect();
+        Some(Self {
+            _names: names.into_boxed_slice(),
+            presets,
+        })
+    }
+
+    /// Factory preset `index` as `AUPreset`. With `retained`, its name
+    /// carries a reference the caller releases.
+    fn to_c(&self, index: usize, retained: bool) -> Option<AUPreset> {
+        let preset = *self.presets.get(index)?;
+        if retained {
+            // SAFETY: a live string this value holds; the reference taken
+            // here is the caller's.
+            unsafe { CFRetain(preset.presetName) };
+        }
+        Some(preset)
+    }
+}
+
 /// What a preset is called when nobody named it.
 const UNTITLED: &str = "Untitled";
 
@@ -309,6 +356,8 @@ pub(crate) struct Instance<P: Plugin> {
     listeners: Mutex<Vec<Listener>>,
     /// The present preset; only ever taken off the audio thread.
     preset: Mutex<Preset>,
+    /// The plugin's factory presets, if it has any.
+    factory: Option<Factory>,
     notifications: Exclusive<Vec<Notification>>,
 }
 
@@ -325,7 +374,7 @@ pub(crate) fn factory<P: Plugin>() -> *mut c_void {
     guard(ptr::null_mut(), || {
         let plugin = P::new();
         let params = plugin.params();
-        if params.validate().is_err() {
+        if params.validate().is_err() || validate_presets::<P>(&*params).is_err() {
             return ptr::null_mut();
         }
         let mut ids = Vec::with_capacity(params.len());
@@ -383,6 +432,7 @@ pub(crate) fn factory<P: Plugin>() -> *mut c_void {
             }),
             listeners: Mutex::new(Vec::new()),
             preset: Mutex::new(Preset::untitled()),
+            factory: Factory::of::<P>(),
             notifications: Exclusive::new(Vec::with_capacity(MAX_RENDER_NOTIFICATIONS)),
             params,
         };
@@ -1978,6 +2028,7 @@ impl<P: Plugin> Instance<P> {
             kAudioUnitProperty_PresentPreset | kAudioUnitProperty_CurrentPreset => {
                 global(size_of::<AUPreset>(), true)
             }
+            kAudioUnitProperty_FactoryPresets if self.factory.is_some() => global(pointer, false),
             kAudioUnitProperty_SampleRate => {
                 self.channels(scope, element)?;
                 Ok((size_of::<f64>(), !initialized))
@@ -2139,6 +2190,22 @@ unsafe fn take<T: Copy>(data: *const c_void, size: u32) -> Option<T> {
 const STATE_KEYS: [&str; 6] = ["version", "type", "subtype", "manufacturer", "name", "data"];
 
 impl<P: Plugin> Instance<P> {
+    /// The factory preset whose values the plugin holds, if it has presets
+    /// and holds one's.
+    fn held_factory_preset(&self) -> Option<usize> {
+        self.factory.as_ref()?;
+        current_preset::<P>(&self.params)
+    }
+
+    /// The present preset's name, as the state gives it: a factory
+    /// preset's, if the plugin holds one's values, else the one the host set.
+    fn present_name(&self) -> String {
+        match self.held_factory_preset() {
+            Some(index) => P::PRESETS[index].name.to_owned(),
+            None => lock(&self.preset).text.clone(),
+        }
+    }
+
     /// The plugin's state as the dictionary `kAudioUnitProperty_ClassInfo`
     /// holds: the codes, the name and the version of the dictionary's
     /// layout, which Apple's base classes write as 0, and the state's text.
@@ -2150,7 +2217,7 @@ impl<P: Plugin> Instance<P> {
             cf::number(self.codes[0] as i32)?,
             cf::number(self.codes[1] as i32)?,
             cf::number(self.codes[2] as i32)?,
-            cf::string(&lock(&self.preset).text)?,
+            cf::string(&self.present_name())?,
             cf::data(text.as_bytes())?,
         ];
         for (key, value) in STATE_KEYS.iter().zip(&values) {
@@ -2233,7 +2300,29 @@ impl<P: Plugin> Instance<P> {
                     // caller releases it. The deprecated property's does
                     // not, and stays the unit's.
                     let retained = property == kAudioUnitProperty_PresentPreset;
-                    put(out, size, lock(&self.preset).to_c(retained))
+                    // A plugin that holds the values of a factory preset is
+                    // at that preset, whatever the host last said.
+                    let factory = self
+                        .factory
+                        .as_ref()
+                        .and_then(|factory| factory.to_c(self.held_factory_preset()?, retained));
+                    match factory {
+                        Some(preset) => put(out, size, preset),
+                        None => put(out, size, lock(&self.preset).to_c(retained)),
+                    }
+                }
+                kAudioUnitProperty_FactoryPresets => {
+                    let Some(factory) = &self.factory else {
+                        return kAudioUnitErr_InvalidProperty;
+                    };
+                    // Pointers to the unit's own presets: the array holds
+                    // no references, and the host releases only the array.
+                    let pointers: Vec<*const c_void> = factory
+                        .presets
+                        .iter()
+                        .map(|preset| ptr::from_ref(preset).cast())
+                        .collect();
+                    put_object(out, size, cf::array_of_pointers(&pointers))
                 }
                 kAudioUnitProperty_SampleRate => put(out, size, config().sample_rate),
                 kAudioUnitProperty_StreamFormat => {
@@ -2497,19 +2586,39 @@ impl<P: Plugin> Instance<P> {
                     let Some(preset) = take::<AUPreset>(data, size) else {
                         return kAudioUnitErr_InvalidPropertyValue;
                     };
-                    // The name is copied into a string of the unit's own, so
-                    // the caller keeps its reference and may change its
-                    // string afterwards. A preset with no name is untitled.
-                    let text = if preset.presetName.is_null() {
-                        Some(UNTITLED.to_owned())
+                    // A plugin with factory presets knows each number from
+                    // 0: that preset's values are loaded, and its name is
+                    // the present preset's. A negative number is a user's
+                    // preset, and any other is an error.
+                    if let (Some(factory), true) = (&self.factory, preset.presetNumber >= 0) {
+                        let index = preset.presetNumber as usize;
+                        if index >= factory.presets.len()
+                            || apply_preset::<P>(&self.params, index).is_err()
+                        {
+                            return kAudioUnitErr_InvalidPropertyValue;
+                        }
+                        // The listeners of the property are told below,
+                        // once; the plugin sees the new values as events in
+                        // its next render.
+                        *lock(&self.preset) =
+                            Preset::named(preset.presetNumber, P::PRESETS[index].name);
+                        noErr
                     } else {
-                        cf::read_string(preset.presetName)
-                    };
-                    let Some(text) = text else {
-                        return kAudioUnitErr_InvalidPropertyValue;
-                    };
-                    *lock(&self.preset) = Preset::named(preset.presetNumber, &text);
-                    noErr
+                        // The name is copied into a string of the unit's
+                        // own, so the caller keeps its reference and may
+                        // change its string afterwards. A preset with no
+                        // name is untitled.
+                        let text = if preset.presetName.is_null() {
+                            Some(UNTITLED.to_owned())
+                        } else {
+                            cf::read_string(preset.presetName)
+                        };
+                        let Some(text) = text else {
+                            return kAudioUnitErr_InvalidPropertyValue;
+                        };
+                        *lock(&self.preset) = Preset::named(preset.presetNumber, &text);
+                        noErr
+                    }
                 }
                 kAudioUnitProperty_SetRenderCallback => {
                     let source = match take::<AURenderCallbackStruct>(data, size) {

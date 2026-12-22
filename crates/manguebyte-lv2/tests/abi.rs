@@ -25,7 +25,9 @@ use manguebyte_dsp::{ProcessContext, ProcessSpec, Processor, Synth, Voice, split
 use manguebyte_lv2::sys::*;
 use manguebyte_lv2::{Descriptor, PortLayout, PortRole, STATE_KEY_URI};
 use manguebyte_params::{BoolParam, ChoiceParam, FloatParam, FloatRange, ParamSet, param_set};
-use manguebyte_plugin::{AudioLayout, Plugin, PluginInfo, PluginKind};
+use manguebyte_plugin::{
+    AudioLayout, Plugin, PluginInfo, PluginKind, Preset, apply_preset, current_preset,
+};
 
 // --- Watching the heap ---------------------------------------------------
 
@@ -123,6 +125,11 @@ impl Plugin for Level {
         kind: PluginKind::Effect,
     };
     const LAYOUT: AudioLayout = AudioLayout::STEREO_EFFECT;
+    const PRESETS: &'static [Preset] = &[
+        Preset::new("Loud square", &[("level", 2.5), ("shape", 2.0)]),
+        Preset::new("Quiet", &[("level", 0.25)]),
+        Preset::new("Say \"hi\"", &[]),
+    ];
     type Params = LevelParams;
 
     fn new() -> Self {
@@ -186,6 +193,84 @@ fn the_exported_bundle_files_are_those_of_bundle_files() {
     assert_eq!(exported, expected);
     assert_eq!(exported[0].0, "manifest.ttl");
     assert!(exported[0].1.contains("lv2:binary <level.so> ;"));
+}
+
+/// The value of every port of preset `index`, by port symbol, read from the
+/// presets file the way a host reads it: `(symbol, value)` for each
+/// `lv2:port` of the `pset:Preset` named `<uri>#preset<index>`.
+fn preset_port_values(presets: &str, uri: &str, index: usize) -> Vec<(String, f32)> {
+    let start = presets
+        .find(&format!("<{uri}#preset{index}>"))
+        .expect("the preset is in the file");
+    let block = &presets[start..];
+    let block = &block[..block.find(" .\n").expect("the preset ends")];
+    let mut values = Vec::new();
+    let mut rest = block;
+    while let Some(at) = rest.find("lv2:symbol \"") {
+        rest = &rest[at + "lv2:symbol \"".len()..];
+        let (symbol, after) = rest.split_once("\" ;").unwrap();
+        let (_, number) = after.split_once("pset:value ").unwrap();
+        let number = number.split_whitespace().next().unwrap();
+        values.push((symbol.to_owned(), number.parse().unwrap()));
+        rest = after;
+    }
+    values
+}
+
+/// Every parameter of a `Level`, as plain values, in order.
+fn plain_values(params: &LevelParams) -> Vec<f64> {
+    let mut values = Vec::new();
+    params.visit(&mut |param| values.push(param.plain()));
+    values
+}
+
+/// A host that sets the control ports to the values the presets file gives a
+/// preset, as one that loads it does, leaves the plugin with the parameter
+/// values `apply_preset` would, whatever it held before.
+#[test]
+fn a_preset_loaded_through_the_ports_is_the_preset_applied_to_the_parameters() {
+    let _guard = one_at_a_time();
+    let files = manguebyte_lv2::bundle_files::<Level>("level.so");
+    let presets = files.presets.as_deref().expect("a presets file");
+    let uri = manguebyte_lv2::plugin_uri::<Level>();
+    assert_eq!(Level::PRESETS.len(), 3);
+
+    for index in 0..Level::PRESETS.len() {
+        let mut host = level_host();
+        let params = level_params();
+        // Held values that are not the defaults, so that a port that only
+        // repeated the default would be seen not to be loading it.
+        host.params[0] = 3.5;
+        host.params[1] = 0.0;
+        host.run(&[&ones(8), &ones(8)], 8, &Seq::new());
+        host.params[2] = 0.0;
+        host.run(&[&ones(8), &ones(8)], 8, &Seq::new());
+        assert_eq!(plain_values(&params), [3.5, 0.0, 0.0]);
+
+        // The port of each symbol, in the plugin's description order.
+        for (symbol, value) in preset_port_values(presets, &uri, index) {
+            let at = ["level", "shape", "explode"]
+                .iter()
+                .position(|&known| known == symbol)
+                .expect("a symbol of the plugin");
+            host.params[at] = value;
+        }
+        host.run(&[&ones(8), &ones(8)], 8, &Seq::new());
+        // A parameter the wrapper reads from a port is announced to the
+        // plugin; one more block settles it.
+        host.run(&[&ones(8), &ones(8)], 8, &Seq::new());
+        let through_ports = plain_values(&params);
+
+        let reference = Level::new().params();
+        apply_preset::<Level>(&reference, index).unwrap();
+        assert_eq!(
+            through_ports,
+            plain_values(&reference),
+            "preset {index} ({})",
+            Level::PRESETS[index].name
+        );
+        assert_eq!(current_preset::<Level>(&params), Some(index));
+    }
 }
 
 /// The length of each piece `Clock` was asked to process, in order.

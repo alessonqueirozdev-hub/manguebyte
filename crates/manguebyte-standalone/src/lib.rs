@@ -100,7 +100,9 @@ use manguebyte_midi::MidiMessage;
 use manguebyte_midi::mpe::Zone;
 use manguebyte_params::LoadReport;
 use manguebyte_plugin::output::OutputProtocol;
-use manguebyte_plugin::{Plugin, StateError, load_state, save_state};
+use manguebyte_plugin::{
+    Plugin, Preset, PresetError, StateError, apply_preset, current_preset, load_state, save_state,
+};
 
 pub use engine::Engine;
 use engine::ProtocolSwitch;
@@ -1079,6 +1081,33 @@ impl<P: Plugin> Standalone<P> {
         self.manager
             .midi_output()
             .map(|_| self.manager.midi_output_errors())
+    }
+
+    /// The plugin's factory presets, in the order [`load_preset`](Self::load_preset)
+    /// numbers them.
+    pub fn presets(&self) -> &'static [Preset] {
+        P::PRESETS
+    }
+
+    /// Loads factory preset `index`: every parameter goes to its default,
+    /// then the preset's values are set, from any thread. The plugin sees
+    /// the new values as parameter events at the start of the next block,
+    /// as it does those of an editor, and [`save_state`](Self::save_state)
+    /// afterwards holds them like any others.
+    ///
+    /// # Errors
+    ///
+    /// [`PresetError::NoSuchPreset`] if the plugin has no preset `index`;
+    /// nothing changes then.
+    pub fn load_preset(&self, index: usize) -> Result<(), PresetError> {
+        apply_preset::<P>(&self.params, index)
+    }
+
+    /// The first factory preset whose values the plugin holds now, or
+    /// `None` if it holds none, as when a knob was moved after one was
+    /// loaded.
+    pub fn current_preset(&self) -> Option<usize> {
+        current_preset::<P>(&self.params)
     }
 
     /// Captures the plugin's state as text.

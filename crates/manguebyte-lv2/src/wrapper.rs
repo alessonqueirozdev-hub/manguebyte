@@ -48,7 +48,9 @@ use manguebyte_dsp::{ProcessContext, ProcessSpec, Transport};
 use manguebyte_midi::MidiMessage;
 use manguebyte_params::ParamSet;
 use manguebyte_plugin::output::{OutputBuffer, OutputProtocol, OutputTranslator};
-use manguebyte_plugin::{AuxOutputs, ParamWatcher, Plugin, load_state, save_state};
+use manguebyte_plugin::{
+    AuxOutputs, ParamWatcher, Plugin, load_state, save_state, validate_presets,
+};
 
 use crate::atom::{Events, NumberTypes, Object, Sequence, number};
 use crate::ports::{PortLayout, PortRole};
@@ -771,6 +773,14 @@ unsafe extern "C" fn instantiate<P: Plugin>(
                 log,
                 Level::Error,
                 &format!("the plugin's parameters clash: {error}"),
+            );
+            return ptr::null_mut();
+        }
+        if let Err(error) = validate_presets::<P>(&*params) {
+            self::log(
+                log,
+                Level::Error,
+                &format!("the plugin's presets are not well formed: {error}"),
             );
             return ptr::null_mut();
         }

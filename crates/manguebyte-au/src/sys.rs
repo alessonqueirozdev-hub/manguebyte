@@ -187,6 +187,12 @@ pub const kAudioUnitProperty_TailTime: AudioUnitPropertyID = 20;
 pub const kAudioUnitProperty_BypassEffect: AudioUnitPropertyID = 21;
 pub const kAudioUnitProperty_LastRenderError: AudioUnitPropertyID = 22;
 pub const kAudioUnitProperty_SetRenderCallback: AudioUnitPropertyID = 23;
+/// A `CFArray` of pointers to `AUPreset`, one per factory preset, made
+/// with no callbacks: it does not retain what it holds, so the `AUPreset`s
+/// and their names belong to the unit and stay valid for as long as the unit
+/// does, and the host releases only the array (as Apple's base class has
+/// it). A preset's number is its index, from 0.
+pub const kAudioUnitProperty_FactoryPresets: AudioUnitPropertyID = 24;
 pub const kAudioUnitProperty_HostCallbacks: AudioUnitPropertyID = 27;
 /// Deprecated in favour of `kAudioUnitProperty_PresentPreset`; its name is
 /// not retained for the caller.

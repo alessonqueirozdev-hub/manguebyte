@@ -10,7 +10,7 @@ use manguebyte_core::AudioBuffer;
 use manguebyte_dsp::{ProcessContext, ProcessSpec};
 use manguebyte_lv2::bundle_files;
 use manguebyte_params::{BoolParam, ChoiceParam, FloatParam, FloatRange, IntParam, param_set};
-use manguebyte_plugin::{AudioLayout, Plugin, PluginInfo, PluginKind};
+use manguebyte_plugin::{AudioLayout, Plugin, PluginInfo, PluginKind, Preset};
 
 struct DuckParams {
     threshold: FloatParam,
@@ -794,5 +794,273 @@ fn a_released_version_is_not_described_as_experimental_or_in_development() {
     assert!(
         text.contains("    lv2:minorVersion 2002 ;\n    lv2:microVersion 2 ;\n"),
         "{text}"
+    );
+}
+
+// --- Presets ------------------------------------------------------------------
+
+const PRESET_LIST: &[Preset] = &[
+    Preset::new("Init", &[]),
+    Preset::new(
+        "Big \"one\"",
+        &[
+            ("shape", 0.0),
+            ("voices", 12.0),
+            ("latency", 0.5),
+            ("fine", 0.5),
+        ],
+    ),
+    Preset::new("Dry", &[("drive", 0.0), ("secret", 0.0), ("voices", 99.0)]),
+];
+
+/// `Odd`'s parameters, with presets: one id clashes with a fixed port's
+/// symbol, so that its port is `latency_2`.
+struct Voiced(Arc<OddParams>);
+
+impl Plugin for Voiced {
+    const INFO: PluginInfo = PluginInfo {
+        id: "org.example.voiced",
+        name: "Voiced",
+        vendor: "",
+        version: "1.0.0",
+        description: "",
+        kind: PluginKind::Instrument,
+    };
+    const LAYOUT: AudioLayout = AudioLayout::STEREO_INSTRUMENT;
+    const PRESETS: &'static [Preset] = PRESET_LIST;
+    type Params = OddParams;
+
+    fn new() -> Self {
+        Self(Odd::new().0)
+    }
+    fn params(&self) -> Arc<OddParams> {
+        Arc::clone(&self.0)
+    }
+    fn prepare(&mut self, _: &ProcessSpec) {}
+    fn process(&mut self, _: &mut AudioBuffer<f32>, _: &ProcessContext<'_, f32>) {}
+}
+
+/// A plugin whose own file would be called `presets.ttl`.
+struct Presets(Arc<NoParams>);
+
+struct NoParams {}
+param_set!(NoParams {});
+
+impl Plugin for Presets {
+    const INFO: PluginInfo = PluginInfo {
+        id: "presets",
+        name: "Presets",
+        vendor: "",
+        version: "1.0.0",
+        description: "",
+        kind: PluginKind::Effect,
+    };
+    const LAYOUT: AudioLayout = AudioLayout::MONO_EFFECT;
+    const PRESETS: &'static [Preset] = &[Preset::new("Only", &[])];
+    type Params = NoParams;
+
+    fn new() -> Self {
+        Self(Arc::new(NoParams {}))
+    }
+    fn params(&self) -> Arc<NoParams> {
+        Arc::clone(&self.0)
+    }
+    fn prepare(&mut self, _: &ProcessSpec) {}
+    fn process(&mut self, _: &mut AudioBuffer<f32>, _: &ProcessContext<'_, f32>) {}
+}
+
+#[test]
+fn a_plugin_with_no_presets_has_no_presets_file_and_says_nothing_of_them() {
+    for files in [
+        bundle_files::<Duck>("duck.so"),
+        bundle_files::<Pluck>("pluck.so"),
+    ] {
+        assert_eq!(files.presets, None);
+        let names: Vec<&str> = files.files().iter().map(|&(name, _)| name).collect();
+        assert_eq!(names, ["manifest.ttl", files.plugin_file.as_str()]);
+        assert!(!files.manifest.contains("pset"), "{}", files.manifest);
+        assert!(!files.plugin.contains("pset"));
+    }
+}
+
+#[test]
+fn the_manifest_announces_each_preset_and_points_at_the_presets_file() {
+    let files = bundle_files::<Voiced>("voiced.so");
+    assert_eq!(files.presets_file, "presets.ttl");
+    let names: Vec<&str> = files.files().iter().map(|&(name, _)| name).collect();
+    assert_eq!(
+        names,
+        ["manifest.ttl", "org.example.voiced.ttl", "presets.ttl"]
+    );
+    assert_text(
+        &files.manifest,
+        concat!(
+            "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n",
+            "@prefix pset: <http://lv2plug.in/ns/ext/presets#> .\n",
+            "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n",
+            "\n",
+            "<urn:manguebyte:org.example.voiced>\n",
+            "    a lv2:Plugin ;\n",
+            "    lv2:binary <voiced.so> ;\n",
+            "    rdfs:seeAlso <org.example.voiced.ttl> .\n",
+            "\n",
+            "<urn:manguebyte:org.example.voiced#preset0>\n",
+            "    a pset:Preset ;\n",
+            "    lv2:appliesTo <urn:manguebyte:org.example.voiced> ;\n",
+            "    rdfs:label \"Init\" ;\n",
+            "    rdfs:seeAlso <presets.ttl> .\n",
+            "\n",
+            "<urn:manguebyte:org.example.voiced#preset1>\n",
+            "    a pset:Preset ;\n",
+            "    lv2:appliesTo <urn:manguebyte:org.example.voiced> ;\n",
+            "    rdfs:label \"Big \\\"one\\\"\" ;\n",
+            "    rdfs:seeAlso <presets.ttl> .\n",
+            "\n",
+            "<urn:manguebyte:org.example.voiced#preset2>\n",
+            "    a pset:Preset ;\n",
+            "    lv2:appliesTo <urn:manguebyte:org.example.voiced> ;\n",
+            "    rdfs:label \"Dry\" ;\n",
+            "    rdfs:seeAlso <presets.ttl> .\n",
+        ),
+    );
+}
+
+/// Every preset gives a value to every parameter's port, by the symbol the
+/// plugin's description gives it: the preset's own value where it names the
+/// parameter (clamped and snapped as the port would be), the default where
+/// it does not.
+#[test]
+fn a_preset_gives_every_port_a_value_the_named_ones_and_the_defaults() {
+    let files = bundle_files::<Voiced>("voiced.so");
+    let presets = files.presets.as_deref().unwrap();
+    // The ports are those of the plugin's description, `latency_2` being the
+    // parameter that clashed with the latency port.
+    for symbol in ["shape", "voices", "secret", "drive", "latency_2", "fine"] {
+        assert!(
+            files.plugin.contains(&format!("lv2:symbol \"{symbol}\" ;")),
+            "{symbol}"
+        );
+    }
+    assert_text(
+        presets,
+        concat!(
+            "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n",
+            "@prefix pset: <http://lv2plug.in/ns/ext/presets#> .\n",
+            "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n",
+            // Nothing named: everything at its default.
+            "\n",
+            "<urn:manguebyte:org.example.voiced#preset0>\n",
+            "    a pset:Preset ;\n",
+            "    lv2:appliesTo <urn:manguebyte:org.example.voiced> ;\n",
+            "    rdfs:label \"Init\" ;\n",
+            "    lv2:port [\n",
+            "            lv2:symbol \"shape\" ;\n",
+            "            pset:value 1\n",
+            "        ] ,\n",
+            "        [\n",
+            "            lv2:symbol \"voices\" ;\n",
+            "            pset:value 8\n",
+            "        ] ,\n",
+            "        [\n",
+            "            lv2:symbol \"secret\" ;\n",
+            "            pset:value 1\n",
+            "        ] ,\n",
+            "        [\n",
+            "            lv2:symbol \"drive\" ;\n",
+            "            pset:value 1.0\n",
+            "        ] ,\n",
+            "        [\n",
+            "            lv2:symbol \"latency_2\" ;\n",
+            "            pset:value 0.0\n",
+            "        ] ,\n",
+            "        [\n",
+            "            lv2:symbol \"fine\" ;\n",
+            "            pset:value 0.0\n",
+            "        ] .\n",
+            // Some named, with the label's quotes escaped.
+            "\n",
+            "<urn:manguebyte:org.example.voiced#preset1>\n",
+            "    a pset:Preset ;\n",
+            "    lv2:appliesTo <urn:manguebyte:org.example.voiced> ;\n",
+            "    rdfs:label \"Big \\\"one\\\"\" ;\n",
+            "    lv2:port [\n",
+            "            lv2:symbol \"shape\" ;\n",
+            "            pset:value 0\n",
+            "        ] ,\n",
+            "        [\n",
+            "            lv2:symbol \"voices\" ;\n",
+            "            pset:value 12\n",
+            "        ] ,\n",
+            "        [\n",
+            "            lv2:symbol \"secret\" ;\n",
+            "            pset:value 1\n",
+            "        ] ,\n",
+            "        [\n",
+            "            lv2:symbol \"drive\" ;\n",
+            "            pset:value 1.0\n",
+            "        ] ,\n",
+            "        [\n",
+            "            lv2:symbol \"latency_2\" ;\n",
+            "            pset:value 0.5\n",
+            "        ] ,\n",
+            "        [\n",
+            "            lv2:symbol \"fine\" ;\n",
+            "            pset:value 0.5\n",
+            "        ] .\n",
+            // A value out of range is the one the port would hold.
+            "\n",
+            "<urn:manguebyte:org.example.voiced#preset2>\n",
+            "    a pset:Preset ;\n",
+            "    lv2:appliesTo <urn:manguebyte:org.example.voiced> ;\n",
+            "    rdfs:label \"Dry\" ;\n",
+            "    lv2:port [\n",
+            "            lv2:symbol \"shape\" ;\n",
+            "            pset:value 1\n",
+            "        ] ,\n",
+            "        [\n",
+            "            lv2:symbol \"voices\" ;\n",
+            "            pset:value 16\n",
+            "        ] ,\n",
+            "        [\n",
+            "            lv2:symbol \"secret\" ;\n",
+            "            pset:value 0\n",
+            "        ] ,\n",
+            "        [\n",
+            "            lv2:symbol \"drive\" ;\n",
+            "            pset:value 0.0\n",
+            "        ] ,\n",
+            "        [\n",
+            "            lv2:symbol \"latency_2\" ;\n",
+            "            pset:value 0.0\n",
+            "        ] ,\n",
+            "        [\n",
+            "            lv2:symbol \"fine\" ;\n",
+            "            pset:value 0.0\n",
+            "        ] .\n",
+        ),
+    );
+}
+
+#[test]
+fn the_presets_file_never_takes_the_name_of_the_plugins_own() {
+    let files = bundle_files::<Presets>("presets.so");
+    assert_eq!(files.plugin_file, "presets.ttl");
+    assert_eq!(files.presets_file, "presets.presets.ttl");
+    let names: Vec<&str> = files.files().iter().map(|&(name, _)| name).collect();
+    assert_eq!(
+        names,
+        ["manifest.ttl", "presets.ttl", "presets.presets.ttl"]
+    );
+    assert!(
+        files
+            .manifest
+            .contains("rdfs:seeAlso <presets.presets.ttl> .")
+    );
+    // No parameters: the preset is a name and nothing else.
+    assert!(
+        files
+            .presets
+            .unwrap()
+            .contains("    rdfs:label \"Only\" .\n")
     );
 }
