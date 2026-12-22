@@ -103,6 +103,9 @@ use clap_sys::ext::render::{
 };
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
 use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_host_tail, clap_plugin_tail};
+use clap_sys::ext::thread_pool::{
+    CLAP_EXT_THREAD_POOL, clap_host_thread_pool, clap_plugin_thread_pool,
+};
 use clap_sys::ext::timer_support::CLAP_EXT_TIMER_SUPPORT;
 use clap_sys::ext::voice_info::{
     CLAP_EXT_VOICE_INFO, CLAP_VOICE_INFO_SUPPORTS_OVERLAPPING_NOTES, clap_host_voice_info,
@@ -130,8 +133,9 @@ use manguebyte_params::{Param, ParamSet};
 use manguebyte_plugin::editor::{GestureCounters, GestureReader};
 use manguebyte_plugin::output::{OutputBuffer, OutputEvent};
 use manguebyte_plugin::{
-    AudioLayout, AuxOutputs, ParamWatcher, Plugin, PluginKind, Tail, Timing, VoiceInfo, load_state,
-    offered_layouts, plugin_info, save_state, set_library_path, validate_presets,
+    AudioLayout, AuxOutputs, HostThreads, ParamWatcher, Plugin, PluginKind, Tail, Timing,
+    VoiceInfo, load_state, offered_layouts, plugin_info, save_state, set_library_path,
+    validate_presets,
 };
 
 use crate::gui::{self, Gui, GuiVtables, HostRef, SharedFlags};
@@ -370,6 +374,9 @@ impl<P: Plugin> Vtables<P> {
     const TAIL: &'static clap_plugin_tail = &clap_plugin_tail {
         get: Some(tail_get::<P>),
     };
+    const THREAD_POOL: &'static clap_plugin_thread_pool = &clap_plugin_thread_pool {
+        exec: Some(thread_pool_exec::<P>),
+    };
     const RENDER: &'static clap_plugin_render = &clap_plugin_render {
         has_hard_realtime_requirement: Some(render_has_hard_realtime_requirement),
         set: Some(render_set::<P>),
@@ -436,6 +443,9 @@ unsafe extern "C" fn factory_create<P: Plugin>(
         // Asked now so that `get_extension` knows whether to offer
         // `voice-info`, and again on each activation.
         let voices = plugin.voice_info();
+        // Asked once too: the host's threads reach it while `process` holds
+        // the plugin, so it cannot be asked for then.
+        let threads = plugin.host_threads();
 
         // Gestures are counted only for a plugin with an editor; without
         // one, nothing here differs from a plugin that never had one.
@@ -471,6 +481,7 @@ unsafe extern "C" fn factory_create<P: Plugin>(
             tail: AtomicU32::new(INFINITE_TAIL),
             host_tail: OnceLock::new(),
             host_preset_load: OnceLock::new(),
+            threads,
             layouts: offered_layouts::<P>(),
             config: AtomicUsize::new(0),
             sidechain_on: AtomicBool::new(true),
@@ -553,6 +564,11 @@ pub(crate) struct Instance<P: Plugin> {
     /// in `init`, to tell it which preset a `preset-load` call loaded.
     /// `None` inside if the host has none.
     host_preset_load: OnceLock<Option<clap_host_preset_load>>,
+    /// The link the plugin gave for the host's thread pool, if it wants
+    /// one. Never changes after the plugin is made, so any thread may read
+    /// it; `thread_pool_exec` is the only thing that runs it on the host's
+    /// threads.
+    threads: Option<HostThreads>,
     /// The layouts offered as `audio-ports-config` configurations, the
     /// plugin's own first; a configuration's id is its index.
     layouts: Vec<AudioLayout>,
@@ -731,6 +747,28 @@ unsafe extern "C" fn plugin_init<P: Plugin>(plugin: *const clap_plugin) -> bool 
         // thread, inside `init`.
         let host_tail = unsafe { instance.host.extension::<clap_host_tail>(CLAP_EXT_TAIL) };
         let _ = instance.host_tail.set(host_tail);
+        if let Some(threads) = &instance.threads {
+            // SAFETY: as above.
+            let pool = unsafe {
+                instance
+                    .host
+                    .extension::<clap_host_thread_pool>(CLAP_EXT_THREAD_POOL)
+            };
+            if let Some(request_exec) = pool.and_then(|pool| pool.request_exec) {
+                let host = instance.host;
+                threads.attach(move |tasks| {
+                    let Ok(tasks) = u32::try_from(tasks) else {
+                        return false;
+                    };
+                    // SAFETY: the host's own function with its own pointer,
+                    // which it keeps valid until the plugin is destroyed.
+                    // CLAP allows the call only from `process` on the audio
+                    // thread, which is where `HostThreads::request` says it
+                    // is called from.
+                    unsafe { request_exec(host.as_ptr(), tasks) }
+                });
+            }
+        }
         if !P::PRESETS.is_empty() {
             // SAFETY: as above; both ids name the same `clap_host_preset_load`.
             let host_presets = unsafe {
@@ -986,13 +1024,15 @@ unsafe extern "C" fn plugin_get_extension<P: Plugin>(
     // SAFETY: the host passes a plugin it created through our factory.
     // `has_editor` never changes, so reading it from any thread is sound.
     // SAFETY: as above; `layouts` and `has_voice_info` never change either.
-    let (has_editor, configs, has_voice_info) = match unsafe { instance::<P>(plugin) } {
+    let (has_editor, configs, has_voice_info, has_threads) = match unsafe { instance::<P>(plugin) }
+    {
         Some(instance) => (
             instance.has_editor,
             instance.layouts.len(),
             instance.has_voice_info,
+            instance.threads.is_some(),
         ),
-        None => (false, 1, false),
+        None => (false, 1, false, false),
     };
     if id == CLAP_EXT_AUDIO_PORTS_CONFIG && configs > 1 {
         ptr::from_ref(Vtables::<P>::PORTS_CONFIG).cast()
@@ -1015,6 +1055,8 @@ unsafe extern "C" fn plugin_get_extension<P: Plugin>(
         && !P::PRESETS.is_empty()
     {
         ptr::from_ref(presets::PresetVtables::<P>::LOAD).cast()
+    } else if id == CLAP_EXT_THREAD_POOL && has_threads {
+        ptr::from_ref(Vtables::<P>::THREAD_POOL).cast()
     } else if id == CLAP_EXT_PARAMS {
         ptr::from_ref(Vtables::<P>::PARAMS).cast()
     } else if id == CLAP_EXT_STATE {
@@ -2608,6 +2650,20 @@ unsafe extern "C" fn render_set<P: Plugin>(
         instance.offline.store(offline, Ordering::Relaxed);
         true
     })
+}
+
+/// The host lends a thread: render jobs of the plugin's pool on it until
+/// there are none left. Called on any thread, while `process` is running on
+/// the audio thread, so nothing here touches the plugin itself, only the
+/// link it gave.
+unsafe extern "C" fn thread_pool_exec<P: Plugin>(plugin: *const clap_plugin, _task_index: u32) {
+    guard((), || {
+        // SAFETY: the host passes a plugin it created through our factory.
+        // `threads` never changes, so reading it from any thread is sound.
+        if let Some(threads) = unsafe { instance::<P>(plugin) }.and_then(|i| i.threads.as_ref()) {
+            threads.exec();
+        }
+    });
 }
 
 unsafe extern "C" fn latency_get<P: Plugin>(plugin: *const clap_plugin) -> u32 {
