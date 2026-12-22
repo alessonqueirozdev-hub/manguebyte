@@ -353,6 +353,13 @@ of a run no budget touched.
 
 ### Fixed
 
+- A VST 3 plugin made with the framework answers a block with no audio and
+  no running component, which only carries parameter changes (what
+  pluginval's validator calls "Parameters Flush 2": `setupProcessing`, then
+  `process` with zero samples and no buses), with `kResultOk`, and keeps the
+  changes. It answered `kResultFalse`, which pluginval reported as "The
+  component failed to process without audio buffers!" for all three example
+  plugins on every system.
 - A NaN delay time no longer reaches a delay line's buffer index
   arithmetic (issue [#23](https://github.com/alessonqueirozdev-hub/manguebyte/issues/23),
   TECH_DEBT 29). `DelayLine::read` and the `Delay` setters clamped with
