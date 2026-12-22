@@ -117,6 +117,9 @@ impl<P: Plugin> Harness<P> {
         if let Err(error) = params.validate() {
             panic!("plugin {id} has invalid parameters: {error}");
         }
+        if let Err(error) = crate::validate_presets::<P>(&params) {
+            panic!("plugin {id} has invalid presets: {error}");
+        }
         let editor = plugin.editor();
         plugin.set_layout(P::LAYOUT);
         plugin.prepare(&ProcessSpec {
@@ -348,6 +351,25 @@ impl<P: Plugin> Harness<P> {
     /// send checks that a plugin's output does not either.
     pub fn take_output(&mut self) -> Vec<(u64, OutputKind)> {
         std::mem::take(&mut self.sent)
+    }
+
+    /// The plugin's factory presets, as hosts list them
+    /// ([`Plugin::PRESETS`]).
+    pub fn presets(&self) -> &'static [crate::Preset] {
+        P::PRESETS
+    }
+
+    /// Loads preset `index`, as a host's preset browser does: the
+    /// parameters change, and the plugin hears of it in its next block as
+    /// events, like any other change.
+    pub fn load_preset(&self, index: usize) -> Result<(), crate::PresetError> {
+        crate::apply_preset::<P>(&self.params, index)
+    }
+
+    /// The preset whose values the plugin holds now, if any
+    /// ([`current_preset`](crate::current_preset)).
+    pub fn current_preset(&self) -> Option<usize> {
+        crate::current_preset::<P>(&self.params)
     }
 
     /// The latency a host would know the plugin by now: what
@@ -1593,5 +1615,123 @@ mod tests {
         harness.render(32);
         let seen = std::mem::take(&mut harness.plugin_mut().seen);
         assert_eq!(seen, [(10, "value"), (10, "note on"), (10, "note off")]);
+    }
+
+    // --- A plugin with factory presets. ---
+
+    struct VoiceParams {
+        cutoff: FloatParam,
+        gain: FloatParam,
+        mute: BoolParam,
+    }
+    param_set!(VoiceParams { cutoff, gain, mute });
+
+    struct Voiced {
+        params: Arc<VoiceParams>,
+    }
+
+    impl Plugin for Voiced {
+        const INFO: PluginInfo = PluginInfo {
+            id: "org.manguebyte.test.voiced",
+            name: "Voiced",
+            vendor: "Manguebyte tests",
+            version: "0.1.0",
+            description: "Has presets",
+            kind: PluginKind::Effect,
+        };
+        const LAYOUT: AudioLayout = AudioLayout::STEREO_EFFECT;
+        const PRESETS: &'static [crate::Preset] = &[
+            crate::Preset::new("Init", &[]),
+            crate::Preset::new("Dark", &[("cutoff", 300.0), ("mute", 1.0)]),
+            crate::Preset::new("Loud", &[("gain", 3.0)]),
+        ];
+        type Params = VoiceParams;
+
+        fn new() -> Self {
+            Self {
+                params: Arc::new(VoiceParams {
+                    cutoff: FloatParam::new(
+                        "cutoff",
+                        "Cutoff",
+                        FloatRange::linear(20.0, 20_000.0),
+                        1_000.0,
+                    ),
+                    gain: FloatParam::new("gain", "Gain", FloatRange::linear(0.0, 4.0), 1.0),
+                    mute: BoolParam::new("mute", "Mute", false),
+                }),
+            }
+        }
+        fn params(&self) -> Arc<VoiceParams> {
+            Arc::clone(&self.params)
+        }
+        fn prepare(&mut self, _: &ProcessSpec) {}
+        fn process(&mut self, _: &mut AudioBuffer<f32>, _: &ProcessContext<'_, f32>) {}
+    }
+
+    #[test]
+    fn a_preset_sets_what_it_names_and_resets_the_rest_to_the_defaults() {
+        let harness = Harness::<Voiced>::new(48_000.0, 64);
+        assert_eq!(harness.presets().len(), 3);
+        assert_eq!(harness.current_preset(), Some(0), "defaults are Init");
+
+        harness.load_preset(1).unwrap();
+        assert_eq!(harness.params().cutoff.value(), 300.0);
+        assert!(harness.params().mute.value());
+        assert_eq!(harness.current_preset(), Some(1));
+
+        // Loud names only the gain: the cutoff and the mute go back.
+        harness.load_preset(2).unwrap();
+        assert_eq!(harness.params().gain.value(), 3.0);
+        assert_eq!(harness.params().cutoff.value(), 1_000.0);
+        assert!(!harness.params().mute.value());
+        assert_eq!(harness.current_preset(), Some(2));
+
+        // An edit afterwards is no preset.
+        harness.params().gain.set(2.0);
+        assert_eq!(harness.current_preset(), None);
+        assert_eq!(
+            harness.load_preset(9),
+            Err(crate::PresetError::NoSuchPreset(9))
+        );
+    }
+
+    #[test]
+    fn a_loaded_preset_travels_in_the_saved_state() {
+        let harness = Harness::<Voiced>::new(48_000.0, 64);
+        harness.load_preset(1).unwrap();
+        let saved = harness.save_state();
+
+        let other = Harness::<Voiced>::new(48_000.0, 64);
+        other.load_state(&saved).unwrap();
+        assert_eq!(other.current_preset(), Some(1));
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid presets")]
+    fn a_preset_that_names_a_missing_parameter_is_refused() {
+        struct Broken(Arc<VoiceParams>);
+        impl Plugin for Broken {
+            const INFO: PluginInfo = PluginInfo {
+                id: "org.manguebyte.test.broken",
+                name: "Broken",
+                vendor: "Manguebyte tests",
+                version: "0.1.0",
+                description: "Bad preset",
+                kind: PluginKind::Effect,
+            };
+            const LAYOUT: AudioLayout = AudioLayout::STEREO_EFFECT;
+            const PRESETS: &'static [crate::Preset] =
+                &[crate::Preset::new("Oops", &[("nope", 1.0)])];
+            type Params = VoiceParams;
+            fn new() -> Self {
+                Self(Voiced::new().params())
+            }
+            fn params(&self) -> Arc<VoiceParams> {
+                Arc::clone(&self.0)
+            }
+            fn prepare(&mut self, _: &ProcessSpec) {}
+            fn process(&mut self, _: &mut AudioBuffer<f32>, _: &ProcessContext<'_, f32>) {}
+        }
+        let _ = Harness::<Broken>::new(48_000.0, 64);
     }
 }
