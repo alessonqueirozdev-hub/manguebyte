@@ -770,8 +770,9 @@ it has, and Manguebyte does not:
 - a complete GUI toolkit, with plugin editor windows on macOS and Linux as
   well as Windows, and application windows on macOS (Manguebyte's editors
   open on Windows, macOS and Linux, on macOS only in CI's runner tests, on
-  Linux only in `Xvfb` tests, and in no DAW; it has no application windows
-  on macOS);
+  Linux only in `Xvfb` tests, and in no DAW yet: the steps and the builds to
+  try them in REAPER and in a Linux DAW are ready in
+  [HAND_TESTS.md](HAND_TESTS.md); it has no application windows on macOS);
 - the AUv3 and AAX plugin formats, and Audio Units checked in real hosts
   (Manguebyte's AUv2 wrapper has only its own tests and `auval` in CI);
 - the editors of hosted plugins on every system and in every format
@@ -779,7 +780,8 @@ it has, and Manguebyte does not:
   them, but opens only CLAP and VST 3 editors, on Windows, macOS and
   Linux, tried in no DAW);
 - iOS and Android (Manguebyte's audio and device crates are built for both
-  in CI, but not run on a device);
+  in CI, but not run on a device; the Android steps are in
+  [HAND_TESTS.md](HAND_TESTS.md), iOS has no application to test from);
 - documentation, tutorials and a large community.
 
 [JUCE_PARITY.md](JUCE_PARITY.md) tracks that gap module by module, and

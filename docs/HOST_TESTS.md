@@ -71,3 +71,15 @@ now a step in [RELEASING.md](RELEASING.md).
 **Not tested here.** Working an editor's knobs in a host, the VST 3
 editors, Mangue Duck's editor, the bridge from an `https://` page or in
 another browser or DAW.
+
+## Owed by hand
+
+What CI cannot do and nobody has tried yet is listed, step by step, in
+[HAND_TESTS.md](HAND_TESTS.md): REAPER 7.82 on Windows (editors, the generic
+VST 3 view, the pitch wheel and sustain on other channels, bit-for-bit
+renders), a Linux DAW (the first LV2 host that did not come with the
+framework), a MIDI keyboard, WASAPI exclusive input and duplex, and an Android
+phone. The builds for them come from the *Hand-test builds* workflow as
+downloadable artifacts. Each result is written into this page as a section
+of its own, with the commit it tested, using the template at the end of
+HAND_TESTS.md.
