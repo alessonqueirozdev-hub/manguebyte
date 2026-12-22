@@ -38,7 +38,7 @@ windows | setbfree-0.8.17 | 1b87222e252489d3dc631602313c778d34336eee5e80d3bb6568
 
 # --- macOS (Apple silicon) -----------------------------------------------------
 macos | dexed-1.1.1 | d65ec1deea4172dc993aa60e5a96e439702be19e18b72050c4a2243bc7e1fba6 | https://github.com/asb2m10/dexed/releases/download/v1.1.1/Dexed-1.1.1-macOS.zip
-macos | surge-xt-1.3.4 | unpinned | https://github.com/surge-synthesizer/releases-xt/releases/download/1.3.4/surge-xt-macos-1.3.4-pluginsonly.zip
-macos | x42-limiter-0.7.3 | unpinned | https://x42-plugins.com/x42/mac/x42-limiter-lv2-macOS-v0.7.3.zip
-macos | x42-compressor-0.7.4 | unpinned | https://x42-plugins.com/x42/mac/x42-compressor-lv2-macOS-v0.7.4.zip
-macos | setbfree-0.8.17 | unpinned | https://x42-plugins.com/x42/mac/setBfree-lv2-macOS-v0.8.17.zip
+macos | surge-xt-1.3.4 | 37d8d809693adc86587b7bc75a2384fc4e905f259aa9b9a21777749d36fbf8aa | https://github.com/surge-synthesizer/releases-xt/releases/download/1.3.4/surge-xt-macos-1.3.4-pluginsonly.zip
+macos | x42-limiter-0.7.3 | e6fad826ea83f37b9babe3c5491ab9e0836ca675fba8affe356ff490e237bfeb | https://x42-plugins.com/x42/mac/x42-limiter-lv2-macOS-v0.7.3.zip
+macos | x42-compressor-0.7.4 | 6dfc11b83a6e9deff2bd471d7a61f7061b4dc20be1c80208e68b1fcc72471737 | https://x42-plugins.com/x42/mac/x42-compressor-lv2-macOS-v0.7.4.zip
+macos | setbfree-0.8.17 | ab187e216db8aa57c6ef8c957e38b08487fb3cca2d6d9ed59b224234c361f0d0 | https://x42-plugins.com/x42/mac/setBfree-lv2-macOS-v0.8.17.zip
