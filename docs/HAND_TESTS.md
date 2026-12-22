@@ -161,7 +161,7 @@ both. You need a MIDI keyboard with a pitch wheel, a modulation wheel and, if
 possible, a sustain pedal.
 
 1. Plug the keyboard in and switch it on *before* starting anything.
-2. Run `bin/list_devices` (`list_devices.exe` on Windows): the keyboard is
+2. Run `bin/list_audio_devices` (`list_audio_devices.exe` on Windows): the keyboard is
    listed under *MIDI inputs*. Write down its name and id.
 3. Run `bin/midi_check`. It lists the ports, opens the first one (give it a
    number or part of the name to choose another) and asks, one at a time, for:
@@ -193,7 +193,7 @@ similar is what output was tried on.
    control of this device** is ticked, for the output and for the input.
    *Privacy → Microphone*: desktop apps may use the microphone. Close every
    program that plays or records.
-2. Run `bin\list_devices.exe`. From *Audio outputs* and *Audio inputs* copy the
+2. Run `bin\list_audio_devices.exe`. From *Audio outputs* and *Audio inputs* copy the
    ids of the output and input you chose (the part starting with `{0.0.0.` for
    an output and `{0.0.1.` for an input; the `wasapi:` before it is optional).
 3. In a command prompt in the artifact folder:
@@ -247,10 +247,10 @@ MIDI devices. A refusal is a result.
 3. In the `hand-tests-android` artifact folder, run `./run-on-android.sh`
    (on Windows, from Git Bash or WSL). It pushes the programs to
    `/data/local/tmp/manguebyte`, prints the phone's model and Android version,
-   runs `list_devices` and then the hardware tests with `--ignored`, and
+   runs `list_audio_devices` and then the hardware tests with `--ignored`, and
    removes everything. The output is in `android-results.txt`.
 4. Plug a headset or earphones in and run it again, then with Bluetooth
-   headphones connected. Write down whether *list_devices* shows the device
+   headphones connected. Write down whether *list_audio_devices* shows the device
    and whether the output tests pass on each.
 5. Optional, with a USB MIDI keyboard on an OTG adapter: run
    `adb shell /data/local/tmp/manguebyte/midi_check` after step 3 has pushed

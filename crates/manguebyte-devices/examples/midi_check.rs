@@ -191,9 +191,7 @@ fn main() {
                     }
                     MidiMessage::ChannelPressure { pressure, .. }
                     | MidiMessage::PolyPressure { pressure, .. } => {
-                        if pressure > 0 {
-                            stages[5].seen += 1;
-                        }
+                        stages[5].seen += usize::from(pressure > 0);
                     }
                     _ => {}
                 }

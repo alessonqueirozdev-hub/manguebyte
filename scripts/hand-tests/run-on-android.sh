@@ -24,8 +24,8 @@ dir=/data/local/tmp/manguebyte
     "${adb[@]}" shell "rm -rf $dir && mkdir -p $dir"
     for file in "$here"/bin/*; do "${adb[@]}" push "$file" "$dir/$(basename "$file")"; done
     "${adb[@]}" shell "chmod +x $dir/*"
-    echo "== list_devices"
-    "${adb[@]}" shell "$dir/list_devices"
+    echo "== list_audio_devices"
+    "${adb[@]}" shell "$dir/list_audio_devices"
     echo "== hardware tests (every test that needs a device)"
     "${adb[@]}" shell "cd $dir && ./devices-hardware --ignored --test-threads 1 --nocapture"
     echo "== finished with status $?"

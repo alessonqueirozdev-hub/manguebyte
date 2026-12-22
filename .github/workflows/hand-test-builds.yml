@@ -42,9 +42,9 @@ jobs:
           done
       - name: Build the guided programs and the hardware tests
         run: |
-          cargo build --release -p manguebyte-devices --example list_devices --example midi_check
+          cargo build --release -p manguebyte-devices --example list_audio_devices --example midi_check
           mkdir -p hand/bin
-          cp target/release/examples/list_devices.exe target/release/examples/midi_check.exe hand/bin/
+          cp target/release/examples/list_audio_devices.exe target/release/examples/midi_check.exe hand/bin/
           # The tests, built and not run, as programs a person runs by hand.
           test_exe() {
             cargo test --release -p "$1" --test "$2" --no-run --message-format=json \
@@ -83,9 +83,9 @@ jobs:
           done
       - name: Build the guided programs and the hardware tests
         run: |
-          cargo build --release -p manguebyte-devices --example list_devices --example midi_check
+          cargo build --release -p manguebyte-devices --example list_audio_devices --example midi_check
           mkdir -p hand/bin
-          cp target/release/examples/list_devices target/release/examples/midi_check hand/bin/
+          cp target/release/examples/list_audio_devices target/release/examples/midi_check hand/bin/
           exe="$(cargo test --release -p manguebyte-devices --test hardware --no-run --message-format=json \
             | jq -r 'select(.executable != null and .target.name == "hardware") | .executable' | tail -1)"
           cp "$exe" hand/bin/devices-hardware
@@ -120,9 +120,9 @@ jobs:
           export CC_aarch64_linux_android="$bin/aarch64-linux-android29-clang"
           export AR_aarch64_linux_android="$bin/llvm-ar"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android29-clang"
-          cargo build --release --target aarch64-linux-android -p manguebyte-devices --example list_devices --example midi_check
+          cargo build --release --target aarch64-linux-android -p manguebyte-devices --example list_audio_devices --example midi_check
           mkdir -p hand/bin
-          cp target/aarch64-linux-android/release/examples/list_devices target/aarch64-linux-android/release/examples/midi_check hand/bin/
+          cp target/aarch64-linux-android/release/examples/list_audio_devices target/aarch64-linux-android/release/examples/midi_check hand/bin/
           exe="$(cargo test --release --target aarch64-linux-android -p manguebyte-devices --test hardware --no-run --message-format=json \
             | jq -r 'select(.executable != null and .target.name == "hardware") | .executable' | tail -1)"
           cp "$exe" hand/bin/devices-hardware

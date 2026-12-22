@@ -6,7 +6,7 @@
 //! supports. See `docs/HAND_TESTS.md`.
 //!
 //! ```text
-//! cargo run -p manguebyte-devices --example list_devices
+//! cargo run -p manguebyte-devices --example list_audio_devices
 //! ```
 
 use manguebyte_devices::DeviceManager;
