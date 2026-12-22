@@ -157,8 +157,6 @@ jobs:
           done
           ls -R target/validated | head -40
       - name: Validate the VST 3 bundles
-        env:
-          MANGUE_VST3_TRACE: "1"
         run: scripts/pluginval.sh "$RUNNER_TEMP/pluginval" target/validated vst3
       - name: Validate the Audio Units
         if: runner.os == 'macOS'

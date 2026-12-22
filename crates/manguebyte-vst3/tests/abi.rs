@@ -931,6 +931,30 @@ fn a_block_whose_buses_have_no_channels_takes_its_parameter_changes() {
     assert_eq!(processed.output[0], vec![2.0; 16]);
 }
 
+/// pluginval's validator ("Parameters Flush 2") calls `setupProcessing` and
+/// then `process` with no audio at all before activating the component
+/// again. That is a flush, and it succeeds: the parameter changes it carries
+/// are not lost.
+#[test]
+fn a_flush_before_the_component_is_prepared_succeeds_and_keeps_the_changes() {
+    let (_guard, host) = level_host();
+    let mut setup = vst::ProcessSetup {
+        processMode: vst::ProcessModes_::kRealtime as i32,
+        symbolicSampleSize: vst::SymbolicSampleSizes_::kSample32 as i32,
+        maxSamplesPerBlock: 64,
+        sampleRate: 48_000.0,
+    };
+    unsafe { assert_eq!(host.processor.setupProcessing(&mut setup), kResultOk) };
+    let changes = vec![(param_id(LEVEL), vec![(0, 0.25), (0, 0.5)])];
+    let processed = host.process(&mut [], 0, None, changes, vec![], None);
+    assert_eq!(processed.status, kResultOk);
+    assert_eq!(level_params().level.value(), 2.0);
+
+    // With samples to process, an unprepared component still refuses.
+    let processed = host.process(&mut stereo(1.0, 16), 16, None, vec![], vec![], None);
+    assert_eq!(processed.status, kResultFalse);
+}
+
 #[test]
 fn what_the_controller_is_told_does_not_disturb_running_automation() {
     let (_guard, host) = level_host();
