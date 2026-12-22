@@ -16,9 +16,11 @@ fn every_preset_loads_plays_and_stays_under_the_ceiling() {
     for index in 0..count {
         harness.load_preset(index).unwrap();
         assert_eq!(harness.current_preset(), Some(index));
-        harness.note(0, 24_000, 60, 0.9);
-        harness.note(0, 24_000, 64, 0.9);
-        harness.note(0, 24_000, 67, 0.9);
+        // Events are on the timeline, which each render moves along.
+        let start = harness.position();
+        for key in [60, 64, 67] {
+            harness.note(start, 24_000, key, 0.9);
+        }
         let out = harness.render(48_000);
         let peak = out.peak();
         assert!(peak.is_finite() && peak > 0.001, "preset {index} is silent");
