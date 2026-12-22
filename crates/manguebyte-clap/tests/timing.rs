@@ -198,12 +198,15 @@ impl Host {
             ctx: ptr::null_mut(),
             try_push: Some(drop_event),
         };
+        // One mutable pointer for both, taken once: a second borrow of the
+        // array would invalidate the first.
+        let ports = ports.as_mut_ptr();
         let process = clap_process {
             steady_time: -1,
             frames_count: 32,
             transport: ptr::null(),
-            audio_inputs: ports.as_ptr(),
-            audio_outputs: ports.as_mut_ptr(),
+            audio_inputs: ports.cast_const(),
+            audio_outputs: ports,
             audio_inputs_count: 1,
             audio_outputs_count: 1,
             in_events: &raw const input,
