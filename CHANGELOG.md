@@ -23,6 +23,20 @@ break the API.
   `tail`, `take_latency_reports` and `take_tail_reports` show what a host
   would have been told, so a convolution that swaps to an engine with
   another latency is tested without a host.
+- Factory presets (ADR 0034): `Plugin::PRESETS` lists `Preset { name, values }`,
+  sets of parameter values; a parameter a preset does not name goes to its
+  default. `apply_preset`, `current_preset` and `validate_presets` do the
+  work, from any thread and without allocating, and the plugin hears of a
+  load as parameter events in its next block. CLAP offers a preset-discovery
+  factory and `preset-load`, VST 3 a program list (`IUnitInfo`) and a
+  program-change parameter, an Audio Unit `FactoryPresets` and an
+  applying `PresentPreset`, LV2 a `presets.ttl` in the bundle with a value
+  for every control port, the standalone runner and `Harness`
+  `presets`, `load_preset` and `current_preset`. A plugin whose presets
+  name a missing parameter is not created. Mangue Pluck ships four.
+  **Breaking:** `manguebyte_lv2::BundleFiles::files()` returns a `Vec`
+  instead of an array, and `BundleFiles` has two new fields,
+  `presets_file` and `presets`.
 - One frame's events have an order (ADR 0032, item 27): parameter values
   first, then the rest, each in the order added. The VST 3 wrapper always
   did it; `Harness` now does too, whatever order a test schedules in, and

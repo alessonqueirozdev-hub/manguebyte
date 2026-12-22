@@ -41,6 +41,7 @@ says where. Nothing here contains JUCE code: see
 | [Changing the audio device](#17-changing-the-audio-device-in-the-middle-of-a-song) | The device stops, and the callback is prepared again for the next one | Prepared once; the output changes under the engine with a crossfade or a short faded gap, the engine's output the same bit for bit | [`hotswap.rs`](../crates/manguebyte-devices/tests/hotswap.rs) |
 | [Overload](#18-instruments-that-play-less-rather-than-glitch-under-overload) | The load is measured and reported | A budget learnt from each block's time, which the framework's instruments spend by thinning voices; offline renders whole | [`governed.rs`](../crates/manguebyte-dsp/tests/governed.rs) |
 | [What a plugin tells its host](#19-what-a-plugin-tells-its-host-is-tested-without-one) | A latency is set with `setLatencySamples` and the host told by the plugin; checked in a host | Asked again after every block and told by each wrapper in its format's way; one frame's events in a fixed order; all tested without a host | [`harness.rs`](../crates/manguebyte-plugin/src/harness.rs), [`timing.rs`](../crates/manguebyte-clap/tests/timing.rs), [`latency.rs`](../crates/manguebyte-plugin/tests/latency.rs) |
+| [Factory presets](#20-factory-presets-are-data-and-every-format-lists-them) | `getNumPrograms`, `getProgramName` and `setCurrentProgram` written by each plugin, then translated by each wrapper | A constant list of parameter values, listed in CLAP, VST 3, Audio Units and LV2 and loaded in the standalone runner and the harness; state saved afterwards is the ordinary state | [`presets.rs`](../crates/manguebyte-clap/tests/presets.rs), [`abi.rs`](../crates/manguebyte-vst3/tests/abi.rs), [`turtle.rs`](../crates/manguebyte-lv2/tests/turtle.rs) |
 
 ## 1. Automation on the exact sample
 
@@ -781,6 +782,23 @@ order its wrapper gives, whatever order the test scheduled in.
 Unit host hears of a change only at the next call that can carry the news
 ([TECH_DEBT.md](TECH_DEBT.md) item 113 has the same limit for names), and
 a CLAP host restarts the plugin, which resets it.
+
+## 20. Factory presets are data, and every format lists them
+
+A plugin declares `Plugin::PRESETS`, sets of parameter values (ADR 0034),
+and each wrapper shows them as its format's host browser expects: CLAP's
+preset discovery and `preset-load`, VST 3's program list with a
+program-change parameter, Audio Units' `FactoryPresets` and `PresentPreset`,
+LV2's `pset:Preset` in the bundle. In JUCE a plugin answers
+`getProgramName` and `setCurrentProgram` itself, on whatever thread the
+host calls. Here loading is writing parameters, safe from any thread and
+heard by the plugin as events; a typo in a preset's parameter name stops
+the plugin being created (and fails the harness), and a test loads each
+preset and checks the sound (`plugins/pluck/tests/presets.rs`).
+
+**Limit.** A preset is parameter values only, not sample accurate, and
+tried through each wrapper's own interface, in no DAW
+([TECH_DEBT.md](TECH_DEBT.md) item 140).
 
 ## Where JUCE is ahead
 
