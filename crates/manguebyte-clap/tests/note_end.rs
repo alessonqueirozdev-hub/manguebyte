@@ -2,6 +2,12 @@
 //! host gets it: a `CLAP_EVENT_NOTE_END` on the output event list, with the
 //! note's id, channel and key, and no use of the heap in `process`.
 //!
+//! The event is matched by the host to the note it started on the plugin's
+//! note *input* port, so a plugin that only ends notes declares no output
+//! note port, and sends nothing else. One that also sends notes
+//! (`NOTE_OUTPUT`) sends the ends in CLAP's own event whatever dialects its
+//! output port takes.
+//!
 //! As in `note_output.rs`, the test plays the host. Every `unsafe` block in
 //! this file is a call across the plugin interface with pointers the test
 //! owns and keeps alive for the duration of the call.
@@ -9,7 +15,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::ffi::{c_char, c_void};
+use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 use std::sync::Arc;
 
@@ -28,6 +34,7 @@ use manguebyte_clap::plugin_entry;
 use manguebyte_core::AudioBuffer;
 use manguebyte_dsp::event::EventKind;
 use manguebyte_dsp::{ProcessContext, ProcessSpec};
+use manguebyte_midi::MidiMessage;
 use manguebyte_params::param_set;
 use manguebyte_plugin::output::OutputBuffer;
 use manguebyte_plugin::{AudioLayout, Plugin, PluginInfo, PluginKind};
@@ -75,12 +82,17 @@ struct NoParams {}
 param_set!(NoParams {});
 
 /// Says a note's voice has ended on the frame its note-off arrives, and
-/// sends no notes of its own: `NOTE_OUTPUT` stays off.
-struct Ender(Arc<NoParams>);
+/// also writes a note and a MIDI message there, which reach the host only
+/// if `SENDS` (`NOTE_OUTPUT`) is set.
+struct Ender<const SENDS: bool>(Arc<NoParams>);
 
-impl Plugin for Ender {
+impl<const SENDS: bool> Plugin for Ender<SENDS> {
     const INFO: PluginInfo = PluginInfo {
-        id: "org.manguebyte.test.ender",
+        id: if SENDS {
+            "org.manguebyte.test.ender-sends"
+        } else {
+            "org.manguebyte.test.ender"
+        },
         name: "Ender",
         vendor: "Manguebyte tests",
         version: "0.1.0",
@@ -89,6 +101,7 @@ impl Plugin for Ender {
     };
     const LAYOUT: AudioLayout = AudioLayout::STEREO_INSTRUMENT;
     const NOTE_ENDS: bool = true;
+    const NOTE_OUTPUT: bool = SENDS;
     type Params = NoParams;
 
     fn new() -> Self {
@@ -109,18 +122,55 @@ impl Plugin for Ender {
     ) {
         for event in context.events {
             if let EventKind::NoteOff { note, .. } = event.kind {
+                output.note_on(event.offset, note, 0.5);
+                output.midi1(
+                    event.offset,
+                    MidiMessage::ControlChange {
+                        channel: 0,
+                        controller: 1,
+                        value: 9,
+                    },
+                );
                 output.note_end(event.offset, note);
             }
         }
     }
 }
 
-static ENTRY: clap_plugin_entry = plugin_entry::<Ender>();
+static ENTRY: clap_plugin_entry = plugin_entry::<Ender<false>>();
+static ENTRY_SENDS: clap_plugin_entry = plugin_entry::<Ender<true>>();
 
 // --- The host --------------------------------------------------------------
 
-unsafe extern "C" fn host_get_extension(_: *const clap_host, _: *const c_char) -> *const c_void {
-    ptr::null()
+/// What the host's `clap_host_note_ports` says, kept in `host_data`.
+struct HostState {
+    dialects: Option<u32>,
+}
+
+unsafe extern "C" fn host_dialects(host: *const clap_host) -> u32 {
+    unsafe {
+        (*(*host).host_data.cast::<HostState>())
+            .dialects
+            .unwrap_or(0)
+    }
+}
+unsafe extern "C" fn host_rescan(_: *const clap_host, _: u32) {}
+
+static HOST_NOTE_PORTS: clap_host_note_ports = clap_host_note_ports {
+    supported_dialects: Some(host_dialects),
+    rescan: Some(host_rescan),
+};
+
+unsafe extern "C" fn host_get_extension(
+    host: *const clap_host,
+    id: *const c_char,
+) -> *const c_void {
+    let state = unsafe { &*(*host).host_data.cast::<HostState>() };
+    if unsafe { CStr::from_ptr(id) } == CLAP_EXT_NOTE_PORTS && state.dialects.is_some() {
+        ptr::from_ref(&HOST_NOTE_PORTS).cast()
+    } else {
+        ptr::null()
+    }
 }
 unsafe extern "C" fn host_request(_: *const clap_host) {}
 
@@ -163,15 +213,24 @@ unsafe extern "C" fn events_push(
 }
 
 struct Host {
+    entry: &'static clap_plugin_entry,
     plugin: *const clap_plugin,
     host: *mut clap_host,
+    state: *mut HostState,
 }
 
 impl Host {
+    /// The plugin that only ends notes, in a host that says nothing of its
+    /// dialects.
     fn new() -> Self {
+        Self::with(&ENTRY, c"org.manguebyte.test.ender", None)
+    }
+
+    fn with(entry: &'static clap_plugin_entry, id: &CStr, dialects: Option<u32>) -> Self {
+        let state = Box::into_raw(Box::new(HostState { dialects }));
         let host = Box::into_raw(Box::new(clap_host {
             clap_version: CLAP_VERSION,
-            host_data: ptr::null_mut(),
+            host_data: state.cast(),
             name: c"test host".as_ptr(),
             vendor: c"Manguebyte".as_ptr(),
             url: c"".as_ptr(),
@@ -182,19 +241,20 @@ impl Host {
             request_callback: Some(host_request),
         }));
         unsafe {
-            assert!(ENTRY.init.unwrap()(c"/plugins/test.clap".as_ptr()));
-            let factory = ENTRY.get_factory.unwrap()(CLAP_PLUGIN_FACTORY_ID.as_ptr())
+            assert!(entry.init.unwrap()(c"/plugins/test.clap".as_ptr()));
+            let factory = entry.get_factory.unwrap()(CLAP_PLUGIN_FACTORY_ID.as_ptr())
                 .cast::<clap_plugin_factory>();
-            let plugin = (*factory).create_plugin.unwrap()(
-                factory,
-                host,
-                c"org.manguebyte.test.ender".as_ptr(),
-            );
+            let plugin = (*factory).create_plugin.unwrap()(factory, host, id.as_ptr());
             assert!(!plugin.is_null());
             assert!((*plugin).init.unwrap()(plugin));
             assert!((*plugin).activate.unwrap()(plugin, 48_000.0, 1, 32));
             assert!((*plugin).start_processing.unwrap()(plugin));
-            Self { plugin, host }
+            Self {
+                entry,
+                plugin,
+                host,
+                state,
+            }
         }
     }
 
@@ -280,17 +340,28 @@ impl Drop for Host {
             (*self.plugin).stop_processing.unwrap()(self.plugin);
             (*self.plugin).deactivate.unwrap()(self.plugin);
             (*self.plugin).destroy.unwrap()(self.plugin);
-            ENTRY.deinit.unwrap()();
+            self.entry.deinit.unwrap()();
             drop(Box::from_raw(self.host));
+            drop(Box::from_raw(self.state));
         }
     }
 }
 
 #[test]
-fn a_plugin_that_ends_notes_has_an_output_note_port_for_the_host_to_hear_it_on() {
+fn a_plugin_that_only_ends_notes_has_no_output_note_port() {
+    // `events.h` matches a note end to the note the host started on the
+    // plugin's input port: no output port is needed, and one would show in
+    // the host as a note output the plugin does not have.
     let host = Host::new();
-    assert!(host.note_port(false).is_some());
     assert!(host.note_port(true).is_some());
+    assert!(host.note_port(false).is_none());
+}
+
+#[test]
+fn a_plugin_that_sends_notes_has_the_output_note_port() {
+    let host = Host::with(&ENTRY_SENDS, c"org.manguebyte.test.ender-sends", None);
+    assert!(host.note_port(true).is_some());
+    assert!(host.note_port(false).is_some());
 }
 
 #[test]
@@ -320,4 +391,47 @@ fn a_block_with_no_note_off_sends_no_note_end() {
     let (got, heap) = host.process(16, &[(1, CLAP_EVENT_NOTE_ON, 5, 0, 60)]);
     assert_eq!(heap, 0);
     assert!(got.is_empty());
+}
+
+#[test]
+fn a_plugin_that_only_ends_notes_sends_nothing_else() {
+    // It also wrote a note and a MIDI message on the same frame; with no
+    // output port declared, only the end reaches the host.
+    let host = Host::new();
+    let (got, heap) = host.process(16, &[(5, CLAP_EVENT_NOTE_OFF, 8, 1, 62)]);
+    assert_eq!(heap, 0);
+    assert_eq!(got, [(5, CLAP_EVENT_NOTE_END, 8, 1, 62)]);
+}
+
+#[test]
+fn a_plugin_that_sends_notes_sends_the_end_too() {
+    let host = Host::with(
+        &ENTRY_SENDS,
+        c"org.manguebyte.test.ender-sends",
+        Some(CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI),
+    );
+    let (got, heap) = host.process(16, &[(5, CLAP_EVENT_NOTE_OFF, 8, 1, 62)]);
+    assert_eq!(heap, 0);
+    assert_eq!(
+        got,
+        [
+            (5, CLAP_EVENT_NOTE_ON, 8, 1, 62),
+            (5, CLAP_EVENT_NOTE_END, 8, 1, 62),
+        ]
+    );
+}
+
+#[test]
+fn the_end_is_clap_s_own_event_when_the_host_takes_no_clap_notes() {
+    // The plugin's notes are turned into MIDI for this host (those events
+    // are not collected here), but a note end has no MIDI form: it goes
+    // out as the CLAP event it is, which the host matches to its note.
+    let host = Host::with(
+        &ENTRY_SENDS,
+        c"org.manguebyte.test.ender-sends",
+        Some(CLAP_NOTE_DIALECT_MIDI),
+    );
+    let (got, heap) = host.process(16, &[(5, CLAP_EVENT_NOTE_OFF, 8, 1, 62)]);
+    assert_eq!(heap, 0);
+    assert_eq!(got, [(5, CLAP_EVENT_NOTE_END, 8, 1, 62)]);
 }

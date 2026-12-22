@@ -44,6 +44,7 @@ says where. Nothing here contains JUCE code: see
 | [Factory presets](#20-factory-presets-are-data-and-every-format-lists-them) | `getNumPrograms`, `getProgramName` and `setCurrentProgram` written by each plugin, then translated by each wrapper | A constant list of parameter values, listed in CLAP, VST 3, Audio Units and LV2 and loaded in the standalone runner and the harness; state saved afterwards is the ordinary state | [`presets.rs`](../crates/manguebyte-clap/tests/presets.rs), [`abi.rs`](../crates/manguebyte-vst3/tests/abi.rs), [`turtle.rs`](../crates/manguebyte-lv2/tests/turtle.rs) |
 | [Note-end events](#21-a-plugin-says-when-a-notes-voice-has-ended) | Nothing: `processBlock` never says when a voice ends | `Plugin::NOTE_ENDS` and `OutputBuffer::note_end`; CLAP sends `note_end`; `Synth::drain_ended` lists the ended notes without allocating | [`note_end.rs`](../crates/manguebyte-clap/tests/note_end.rs), [`note_end.rs`](../plugins/pluck/tests/note_end.rs) |
 | [The host's threads](#22-a-render-pool-can-use-the-hosts-threads) | `ThreadPool` of the plugin's own | `HostThreads` link; the CLAP wrapper offers `clap.thread-pool` and runs the pool's helper on the host's threads | [`thread_pool.rs`](../crates/manguebyte-clap/tests/thread_pool.rs) |
+| [Auxiliary inputs](#23-a-bus-the-host-switched-off-is-not-given-to-the-plugin) | Every bus's channels in the one buffer `processBlock` gets, `getBusBuffer` to pick them out | `Plugin::AUX_INPUTS`; `AuxInputs::bus` is `None` for a bus that is off; CLAP and VST 3 | [`aux_inputs.rs`](../crates/manguebyte-plugin/tests/aux_inputs.rs) |
 
 ## 1. Automation on the exact sample
 
@@ -770,8 +771,8 @@ assert_eq!(harness.take_latency_reports(), [(192, 100)]);
 does that, and `crates/manguebyte-plugin/tests/latency.rs` does it with a
 `Convolution` swapped from zero-latency to partition mode and back. Each
 wrapper's own test then checks that the harness's report is what the host
-hears through the format's real interface: CLAP's restart request and
-`tail.changed` (`crates/manguebyte-clap/tests/timing.rs`), VST 3's
+hears through the format's real interface: CLAP's restart request, `latency.changed` when the plugin is activated again,
+and `tail.changed` (`crates/manguebyte-clap/tests/timing.rs`), VST 3's
 `restartComponent(kLatencyChanged)` and `getLatencySamples`, an Audio
 Unit's property listeners and LV2's latency port.
 
@@ -806,9 +807,11 @@ tried through each wrapper's own interface, in no DAW
 
 A plugin sets `Plugin::NOTE_ENDS` and writes `OutputBuffer::note_end`; the
 CLAP wrapper sends `CLAP_EVENT_NOTE_END`, which lets a host free what it
-keeps per note (ADR 0035). `Synth::drain_ended` hands an instrument the
-notes whose voices ran out, were taken over or slurred away from, in room
-set aside at construction. JUCE's `processBlock` has no way to say it, and a
+keeps per note (ADR 0035), on no output port, since a note end belongs to
+the note on the input port. `Synth::drain_ended` hands an instrument the
+notes whose voices ran out, were taken over, slurred away from or stopped
+at once, and those that got no voice, in room set aside at construction;
+a note struck again after its voice ran out is not ended. JUCE's `processBlock` has no way to say it, and a
 JUCE plugin in a CLAP host (through the wrapper) cannot either.
 
 **Limit.** Only CLAP has the event; the end is sent on the block's last
@@ -826,6 +829,19 @@ the host's threads.
 
 **Limit.** CLAP only, and tried through the wrapper's own interface, not in
 a host ([TECH_DEBT.md](TECH_DEBT.md) item 107).
+
+## 23. A bus the host switched off is not given to the plugin
+
+A plugin lists auxiliary inputs in `Plugin::AUX_INPUTS` and reads them in
+`process_with_inputs` (ADR 0037). `AuxInputs::bus(index)` is `None` for a
+bus the host switched off, so the plugin sees the difference between "no
+second input" and "a quiet one", where a JUCE plugin reads a bus's channels
+out of one buffer and has to ask `isEnabled`. The harness routes audio to
+each bus (`process_with_aux_inputs`), and the wrappers' tests flip the
+switches as a host does.
+
+**Limit.** CLAP and VST 3 only so far; Audio Units, LV2 and the standalone
+runner give every input as off ([TECH_DEBT.md](TECH_DEBT.md) item 142).
 
 ## Where JUCE is ahead
 
