@@ -1,4 +1,4 @@
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::str::FromStr;
 
 use manguebyte_core::ParamId;
@@ -248,7 +248,13 @@ pub trait ParamSet: Send + Sync {
     /// Captures the value of every parameter. Allocates.
     fn save(&self) -> ParamState {
         let mut values = Vec::new();
-        self.visit(&mut |param| values.push((param.id().to_owned(), param.plain())));
+        self.visit(&mut |param| {
+            let saved = match param.saved_name() {
+                Some(name) => Saved::Name(name),
+                None => Saved::Number(param.plain()),
+            };
+            values.push((param.id().to_owned(), saved));
+        });
         ParamState { values }
     }
 
@@ -257,15 +263,19 @@ pub trait ParamSet: Send + Sync {
     ///
     /// State from another version of the software loads as far as it can:
     /// parameters the state does not mention keep their current value,
-    /// entries for parameters that no longer exist are skipped, and values
-    /// outside today's range are clamped. The report says what happened.
+    /// entries for parameters that no longer exist are skipped, values
+    /// outside today's range are clamped, and a saved name that nothing in
+    /// the parameter answers to (an option that was removed or renamed)
+    /// leaves the parameter as it was. The report says what happened.
     fn load(&self, state: &ParamState) -> LoadReport {
         let mut report = LoadReport::default();
-        self.visit(&mut |param| match state.get(param.id()) {
-            Some(value) => {
-                param.set_plain(value);
+        self.visit(&mut |param| match state.saved(param.id()) {
+            Some(Saved::Number(value)) => {
+                param.set_plain(*value);
                 report.restored += 1;
             }
+            Some(Saved::Name(name)) if param.restore_name(name) => report.restored += 1,
+            Some(Saved::Name(_)) => report.unmatched.push(param.id().to_owned()),
             None => report.missing.push(param.id().to_owned()),
         });
         for (id, _) in &state.values {
@@ -472,12 +482,15 @@ pub struct LoadReport {
     pub missing: Vec<String>,
     /// Entries in the state that match no parameter. They were skipped.
     pub unknown: Vec<String>,
+    /// Parameters whose saved name matched nothing, such as an option that
+    /// has since been removed or renamed. They kept their value.
+    pub unmatched: Vec<String>,
 }
 
 impl LoadReport {
     /// Whether the state matched the set exactly.
     pub fn is_exact(&self) -> bool {
-        self.missing.is_empty() && self.unknown.is_empty()
+        self.missing.is_empty() && self.unknown.is_empty() && self.unmatched.is_empty()
     }
 }
 
@@ -485,23 +498,42 @@ impl LoadReport {
 ///
 /// It holds real values in each parameter's own unit rather than `0..=1`
 /// positions, so a later version of the software can widen or reshape a
-/// range without changing what an old session sounds like.
+/// range without changing what an old session sounds like. A parameter
+/// whose number would not stay the same (a [`ChoiceParam`](crate::ChoiceParam),
+/// whose index moves when its options do) holds a name instead
+/// ([`Param::saved_name`](crate::Param::saved_name)).
 ///
 /// As text, it is a header line followed by one `id=value` line per
-/// parameter:
+/// parameter, a name being in double quotes, with `\\`, `\"`, `\n` and
+/// `\r` for a backslash, a quote and the two line breaks:
 ///
 /// ```text
-/// manguebyte-params 1
+/// manguebyte-params 2
 /// cutoff=1000
 /// bypass=0
+/// shape="Saw"
 /// ```
+///
+/// The header says version 1 when the snapshot holds no names, so that
+/// state without them reads in software that came before names did, and
+/// version 2 when it holds one. Both versions are read, names included.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ParamState {
-    values: Vec<(String, f64)>,
+    values: Vec<(String, Saved)>,
+}
+
+/// What one parameter saved.
+#[derive(Debug, Clone, PartialEq)]
+enum Saved {
+    Number(f64),
+    Name(String),
 }
 
 const HEADER: &str = "manguebyte-params";
-const VERSION: u32 = 1;
+/// The version written when no parameter saved a name.
+const VERSION_NUMBERS: u32 = 1;
+/// The version written when one did.
+const VERSION_NAMES: u32 = 2;
 
 impl ParamState {
     /// An empty snapshot.
@@ -509,12 +541,28 @@ impl ParamState {
         Self::default()
     }
 
-    /// The saved value of a parameter, if the snapshot has one.
+    /// The saved value of a parameter, if the snapshot has one. `None` for
+    /// a parameter that saved a name; see [`get_name`](Self::get_name).
     pub fn get(&self, id: &str) -> Option<f64> {
+        match self.saved(id)? {
+            Saved::Number(value) => Some(*value),
+            Saved::Name(_) => None,
+        }
+    }
+
+    /// The name a parameter saved, if the snapshot has one.
+    pub fn get_name(&self, id: &str) -> Option<&str> {
+        match self.saved(id)? {
+            Saved::Name(name) => Some(name),
+            Saved::Number(_) => None,
+        }
+    }
+
+    fn saved(&self, id: &str) -> Option<&Saved> {
         self.values
             .iter()
             .find(|(candidate, _)| candidate == id)
-            .map(|&(_, value)| value)
+            .map(|(_, saved)| saved)
     }
 
     /// Sets the saved value of a parameter, replacing any earlier one.
@@ -523,19 +571,32 @@ impl ParamState {
     ///
     /// Panics if `id` is not a valid identifier or `value` is not finite.
     pub fn set(&mut self, id: &str, value: f64) {
-        assert!(is_valid_id(id), "invalid parameter id {id:?}");
         assert!(value.is_finite(), "parameter values must be finite");
+        self.put(id, Saved::Number(value));
+    }
+
+    /// Sets the name a parameter saved, replacing any earlier value.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `id` is not a valid identifier.
+    pub fn set_name(&mut self, id: &str, name: &str) {
+        self.put(id, Saved::Name(name.to_owned()));
+    }
+
+    fn put(&mut self, id: &str, saved: Saved) {
+        assert!(is_valid_id(id), "invalid parameter id {id:?}");
         match self
             .values
             .iter_mut()
             .find(|(candidate, _)| candidate == id)
         {
-            Some(entry) => entry.1 = value,
-            None => self.values.push((id.to_owned(), value)),
+            Some(entry) => entry.1 = saved,
+            None => self.values.push((id.to_owned(), saved)),
         }
     }
 
-    /// How many values the snapshot holds.
+    /// How many values the snapshot holds, names included.
     pub fn len(&self) -> usize {
         self.values.len()
     }
@@ -545,22 +606,77 @@ impl ParamState {
         self.values.is_empty()
     }
 
-    /// The saved values, in the order they were recorded.
+    /// The saved numbers, in the order they were recorded. A parameter that
+    /// saved a name is not among them; see [`names`](Self::names).
     pub fn iter(&self) -> impl Iterator<Item = (&str, f64)> {
-        self.values.iter().map(|(id, value)| (id.as_str(), *value))
+        self.values.iter().filter_map(|(id, saved)| match saved {
+            Saved::Number(value) => Some((id.as_str(), *value)),
+            Saved::Name(_) => None,
+        })
+    }
+
+    /// The saved names, in the order they were recorded.
+    pub fn names(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.values.iter().filter_map(|(id, saved)| match saved {
+            Saved::Name(name) => Some((id.as_str(), name.as_str())),
+            Saved::Number(_) => None,
+        })
     }
 }
 
 impl fmt::Display for ParamState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "{HEADER} {VERSION}")?;
-        for (id, value) in &self.values {
-            // `{}` on an `f64` prints the shortest text that reads back as
-            // exactly the same number.
-            writeln!(f, "{id}={value}")?;
+        let version = if self.names().next().is_some() {
+            VERSION_NAMES
+        } else {
+            VERSION_NUMBERS
+        };
+        writeln!(f, "{HEADER} {version}")?;
+        for (id, saved) in &self.values {
+            match saved {
+                // `{}` on an `f64` prints the shortest text that reads back
+                // as exactly the same number.
+                Saved::Number(value) => writeln!(f, "{id}={value}")?,
+                Saved::Name(name) => {
+                    write!(f, "{id}=\"")?;
+                    for c in name.chars() {
+                        match c {
+                            '\\' => f.write_str("\\\\")?,
+                            '"' => f.write_str("\\\"")?,
+                            '\n' => f.write_str("\\n")?,
+                            '\r' => f.write_str("\\r")?,
+                            c => f.write_char(c)?,
+                        }
+                    }
+                    writeln!(f, "\"")?;
+                }
+            }
         }
         Ok(())
     }
+}
+
+/// The name in `text`, which is between double quotes with the escapes
+/// `Display` writes, or `None` if it is anything else.
+fn parse_name(text: &str) -> Option<String> {
+    let inner = text.strip_prefix('"')?.strip_suffix('"')?;
+    let mut name = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => name.push(match chars.next()? {
+                '\\' => '\\',
+                '"' => '"',
+                'n' => '\n',
+                'r' => '\r',
+                _ => return None,
+            }),
+            // An unescaped quote ends the name before the text does.
+            '"' => return None,
+            c => name.push(c),
+        }
+    }
+    Some(name)
 }
 
 /// Why text could not be read as a [`ParamState`].
@@ -601,7 +717,7 @@ impl FromStr for ParamState {
             .and_then(|(_, line)| line.trim().strip_prefix(HEADER))
             .and_then(|rest| rest.trim().parse::<u32>().ok())
             .ok_or(ParseStateError::MissingHeader)?;
-        if version != VERSION {
+        if version != VERSION_NUMBERS && version != VERSION_NAMES {
             return Err(ParseStateError::UnsupportedVersion(version));
         }
 
@@ -612,11 +728,18 @@ impl FromStr for ParamState {
                 continue;
             }
             let entry = line.split_once('=').and_then(|(id, value)| {
-                let value = value.trim().parse::<f64>().ok()?;
-                (is_valid_id(id) && value.is_finite()).then_some((id, value))
+                if !is_valid_id(id) {
+                    return None;
+                }
+                let value = value.trim();
+                if value.starts_with('"') {
+                    return Some((id, Saved::Name(parse_name(value)?)));
+                }
+                let value = value.parse::<f64>().ok()?;
+                value.is_finite().then_some((id, Saved::Number(value)))
             });
-            let (id, value) = entry.ok_or(ParseStateError::MalformedLine(index + 1))?;
-            state.set(id, value);
+            let (id, saved) = entry.ok_or(ParseStateError::MalformedLine(index + 1))?;
+            state.put(id, saved);
         }
         Ok(state)
     }
@@ -816,7 +939,9 @@ mod tests {
         synth.envelope.attack.set(0.123_456_79);
 
         let text = synth.save().to_string();
-        assert!(text.starts_with("manguebyte-params 1\ncutoff="));
+        // A choice saves its option's name, which is what version 2 is.
+        assert!(text.starts_with("manguebyte-params 2\ncutoff="));
+        assert!(text.contains("\nshape=\"Square\"\n"), "{text}");
 
         let restored = self::synth();
         let report = restored.load(&text.parse().unwrap());
@@ -855,6 +980,161 @@ mod tests {
         assert!(!report.is_exact());
     }
 
+    /// A synth whose choice was reworked since the state was saved.
+    fn reworked(options: &[&str]) -> Synth {
+        Synth {
+            shape: ChoiceParam::new("shape", "Shape", options, 0),
+            ..synth()
+        }
+    }
+
+    #[test]
+    fn a_choice_is_saved_by_name_so_reordering_its_options_keeps_old_sessions() {
+        let before = synth();
+        before.shape.set_index(2);
+        let saved = before.save().to_string();
+        assert!(saved.contains("shape=\"Square\"\n"), "{saved}");
+        // Nobody can read the name of an option as a number or a position.
+        assert_eq!(before.save().get("shape"), None);
+        assert_eq!(before.save().get_name("shape"), Some("Square"));
+
+        // The options are reordered, and one is added at the front.
+        let after = reworked(&["Triangle", "Square", "Sine", "Saw"]);
+        let report = after.load(&saved.parse().unwrap());
+        assert!(report.is_exact(), "{report:?}");
+        assert_eq!(after.shape.index(), 1);
+        assert_eq!(after.shape.choices()[after.shape.index()], "Square");
+    }
+
+    #[test]
+    fn state_saved_with_an_index_before_names_were_saved_still_loads() {
+        // What every version up to this one wrote for `shape`.
+        let old = "manguebyte-params 1\ncutoff=440\nshape=2\n";
+        let synth = synth();
+        let report = synth.load(&old.parse().unwrap());
+        assert_eq!(synth.shape.index(), 2);
+        assert_eq!(synth.cutoff.value(), 440.0);
+        assert!(report.unmatched.is_empty());
+
+        // A name read from a version 1 header, or an index from version 2,
+        // is read too.
+        let mixed = "manguebyte-params 2\ncutoff=440\nshape=1\n";
+        let synth = self::synth();
+        synth.load(&mixed.parse().unwrap());
+        assert_eq!(synth.shape.index(), 1);
+        let named = "manguebyte-params 1\nshape=\"Square\"\n";
+        let synth = self::synth();
+        synth.load(&named.parse().unwrap());
+        assert_eq!(synth.shape.index(), 2);
+    }
+
+    #[test]
+    fn an_option_that_is_gone_leaves_the_choice_as_it_was_and_is_reported() {
+        let before = synth();
+        before.shape.set_index(2);
+        let saved = before.save();
+
+        let after = reworked(&["Sine", "Saw", "Pulse"]);
+        after.shape.set_index(1);
+        let report = after.load(&saved);
+        assert_eq!(after.shape.index(), 1);
+        assert_eq!(report.unmatched, ["shape"]);
+        assert!(!report.is_exact());
+        // The other values still loaded.
+        assert_eq!(report.restored, 5);
+
+        // A name where a parameter takes none is unmatched as well.
+        let mut wrong = ParamState::new();
+        wrong.set_name("cutoff", "Square");
+        let synth = self::synth();
+        let report = synth.load(&wrong);
+        assert_eq!(report.unmatched, ["cutoff"]);
+        assert_eq!(synth.cutoff.value(), 1_000.0);
+    }
+
+    #[test]
+    fn state_without_a_name_is_still_version_one() {
+        let synth = synth();
+        let mut state = ParamState::new();
+        synth.visit(&mut |param| {
+            if param.saved_name().is_none() {
+                state.set(param.id(), param.plain());
+            }
+        });
+        assert!(state.to_string().starts_with("manguebyte-params 1\n"));
+    }
+
+    #[test]
+    fn names_with_quotes_backslashes_and_line_breaks_round_trip() {
+        let odd = [
+            "Plain",
+            " padded ",
+            "say \"hi\"",
+            "back\\slash",
+            "two\nlines\r\nand a return",
+            "ends in a backslash\\",
+            "id=value",
+            "çedilha — 音",
+        ];
+        let before = Synth {
+            shape: ChoiceParam::new("shape", "Shape", &odd, 0),
+            ..synth()
+        };
+        for index in 0..odd.len() {
+            before.shape.set_index(index);
+            let text = before.save().to_string();
+            // One line for each parameter: a name's line breaks are escaped.
+            assert_eq!(text.lines().count(), 7, "{text:?}");
+            let after = Synth {
+                shape: ChoiceParam::new("shape", "Shape", &odd, 0),
+                ..synth()
+            };
+            let report = after.load(&text.parse().unwrap());
+            assert!(report.is_exact(), "{report:?}");
+            assert_eq!(after.shape.index(), index, "{:?}", odd[index]);
+        }
+    }
+
+    #[test]
+    fn options_with_one_name_are_saved_by_index() {
+        let twins = || Synth {
+            shape: ChoiceParam::new("shape", "Shape", &["Same", "Other", "Same"], 0),
+            ..synth()
+        };
+        let before = twins();
+        before.shape.set_index(2);
+        let saved = before.save();
+        assert_eq!(saved.get("shape"), Some(2.0));
+        let after = twins();
+        after.load(&saved);
+        assert_eq!(after.shape.index(), 2);
+        // The other option, of which the name is one, is saved by name.
+        before.shape.set_index(1);
+        assert_eq!(before.save().get_name("shape"), Some("Other"));
+    }
+
+    #[test]
+    fn rejects_names_that_are_not_quoted_text() {
+        for bad in [
+            "shape=\"Saw",
+            "shape=\"",
+            "shape=\"Saw\\\"",
+            "shape=\"a\"b\"",
+            "shape=\"a\\qb\"",
+            "shape=\"Saw\"x",
+        ] {
+            let text = format!("manguebyte-params 2\nok=1\n{bad}\n");
+            assert_eq!(
+                text.parse::<ParamState>(),
+                Err(ParseStateError::MalformedLine(3)),
+                "{bad:?}"
+            );
+        }
+        // An empty name is a name.
+        let state: ParamState = "manguebyte-params 2\nshape=\"\"\n".parse().unwrap();
+        assert_eq!(state.get_name("shape"), Some(""));
+    }
+
     #[test]
     fn rejects_text_that_is_not_state() {
         assert_eq!(
@@ -866,8 +1146,8 @@ mod tests {
             Err(ParseStateError::MissingHeader)
         );
         assert_eq!(
-            "manguebyte-params 2\n".parse::<ParamState>(),
-            Err(ParseStateError::UnsupportedVersion(2))
+            "manguebyte-params 3\n".parse::<ParamState>(),
+            Err(ParseStateError::UnsupportedVersion(3))
         );
         for bad in [
             "cutoff",

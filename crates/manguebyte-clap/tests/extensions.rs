@@ -925,6 +925,48 @@ fn per_note_automation_lands_on_its_note_and_frame() {
 }
 
 #[test]
+fn a_value_that_is_not_a_number_never_reaches_the_plugin() {
+    let _guard = one_at_a_time();
+    // The wrapper drops a NaN from the host (TECH_DEBT item 55), whether it
+    // is a value for every note, for one note by id or by key, or a
+    // modulation (an infinite amount is dropped with it): the voice outputs
+    // what it was given, so one that got through would show in the output.
+    let host = Host::new::<Poly>();
+    host.activate(64);
+    let before = host.param_value(CUTOFF);
+    let mut outputs = [Samples::F32(vec![vec![0.0; 32]])];
+    let events = [
+        note_on(0, 60, 1),
+        value(2, CUTOFF, -1, -1, f64::NAN),
+        value(6, CUTOFF, 1, -1, f64::NAN),
+        value(8, CUTOFF, -1, 60, f64::NAN),
+        modulation(10, CUTOFF, 1, f64::NAN),
+        modulation(12, CUTOFF, -1, f64::INFINITY),
+    ];
+    let run = host.process(&mut [], &mut outputs, &events, None);
+    assert_eq!((run.status, run.heap_calls), (CLAP_PROCESS_CONTINUE, 0));
+    let played = &outputs[0].f32()[0];
+    assert!(played.iter().all(|&sample| sample == 1_000.0), "{played:?}");
+    assert_unmoved(host.param_value(CUTOFF), before);
+
+    // A flush, which stores the values itself, does not store them either.
+    host.flush(vec![value(0, CUTOFF, -1, -1, f64::NAN)]);
+    assert_unmoved(host.param_value(CUTOFF), before);
+
+    // An infinite position is not dropped: it is the range's nearer end.
+    let mut outputs = [Samples::F32(vec![vec![0.0; 8]])];
+    let events = [value(0, CUTOFF, -1, -1, f64::INFINITY)];
+    host.process(&mut [], &mut outputs, &events, None);
+    assert_eq!(outputs[0].f32()[0], [cutoff_at(1.0) as f32; 8]);
+
+    // A finite value after them still goes through.
+    let mut outputs = [Samples::F32(vec![vec![0.0; 8]])];
+    let events = [value(0, CUTOFF, -1, -1, 0.5)];
+    host.process(&mut [], &mut outputs, &events, None);
+    assert_eq!(outputs[0].f32()[0], [cutoff_at(0.5) as f32; 8]);
+}
+
+#[test]
 fn per_note_automation_for_a_parameter_without_it_is_ignored() {
     let _guard = one_at_a_time();
     let host = Host::new::<Poly>();
