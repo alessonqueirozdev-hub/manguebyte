@@ -768,7 +768,7 @@ unsafe extern "C" fn plugin_init<P: Plugin>(plugin: *const clap_plugin) -> bool 
             };
             if let Some(request_exec) = pool.and_then(|pool| pool.request_exec) {
                 let host = instance.host;
-                threads.attach(move |tasks| {
+                threads.attach(move |tasks, _| {
                     let Ok(tasks) = u32::try_from(tasks) else {
                         return false;
                     };
