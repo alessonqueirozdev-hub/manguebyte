@@ -16,6 +16,9 @@
 //! 3. moves its parameters to their minimum and maximum while it sounds;
 //! 4. saves its state, changes a parameter, restores the state in the same
 //!    instance and in a new one, and checks that the values come back;
+//!    (A new instance is set up for a sample rate before it is given the
+//!    state, as most hosts do; `--state-before-setup` gives it the state
+//!    first, which some plugins do not survive.)
 //! 5. with `--editor`, on Linux, opens its editor in a window on the X
 //!    server named by `DISPLAY` and runs the application's loop for a
 //!    while, with audio processing at the same time.
@@ -57,6 +60,9 @@ const SILENCE: f32 = 1.0e-4;
 struct Log {
     failures: usize,
     warnings: usize,
+    /// Give a new instance its saved state before it has been set up for a
+    /// sample rate (`--state-before-setup`), instead of after.
+    state_before_setup: bool,
 }
 
 impl Log {
@@ -80,16 +86,21 @@ impl Log {
 
 fn main() -> ExitCode {
     let mut editor = false;
+    let mut state_before_setup = false;
     let mut paths = Vec::new();
     for argument in std::env::args_os().skip(1) {
         if argument == "--editor" {
             editor = true;
+        } else if argument == "--state-before-setup" {
+            state_before_setup = true;
         } else {
             paths.push(PathBuf::from(argument));
         }
     }
     if paths.is_empty() {
-        eprintln!("usage: probe [--editor] <plugin file, bundle or folder>...");
+        eprintln!(
+            "usage: plugin_probe [--editor] [--state-before-setup] <plugin file, bundle or folder>..."
+        );
         return ExitCode::from(2);
     }
     let mut files = Vec::new();
@@ -100,7 +111,10 @@ fn main() -> ExitCode {
         eprintln!("no plugin found in {paths:?}");
         return ExitCode::from(2);
     }
-    let mut log = Log::default();
+    let mut log = Log {
+        state_before_setup,
+        ..Log::default()
+    };
     let mut plugins = 0;
     for file in &files {
         println!("{}", file.display());
@@ -675,6 +689,24 @@ fn state(
     log.stage("state: a new instance takes the saved state");
     match library.create(&entry.id) {
         Ok(mut fresh) => {
+            if !log.state_before_setup {
+                // Most hosts set a plugin up for the sample rate before they
+                // give it its state: so does the probe, unless it is asked
+                // for the other order.
+                match fresh.activate(48_000.0, 512) {
+                    Ok(processor) => drop(processor),
+                    Err(error) => {
+                        log.fail(format!("state: a new instance cannot be set up: {error}"));
+                        return;
+                    }
+                }
+                if let Err(error) = fresh.deactivate() {
+                    log.fail(format!(
+                        "state: a new instance cannot be deactivated: {error}"
+                    ));
+                    return;
+                }
+            }
             if let Err(error) = fresh.load_state(&saved) {
                 log.fail(format!("state: a new instance cannot take it: {error}"));
                 return;
