@@ -351,6 +351,17 @@ of a run no budget touched.
   `plugins/aratu-bridge/tests/same_bits.rs` plays them all over a socket
   and compares them, bit for bit, with the engine.
 
+### Parameters
+
+- `ParamSmoother` is under the allocation guard (issue
+  [#22](https://github.com/alessonqueirozdev-hub/manguebyte/issues/22),
+  TECH_DEBT item 3). `crates/manguebyte-params/tests/realtime.rs` counts
+  heap calls while linear, exponential and instant smoothers follow
+  parameters block by block and step sample by sample and a block at a
+  time, retargeting and resetting mid-ramp, and while parameter events
+  are applied to a `ParamSet` through `find_param`, `stored_plain` and
+  `set_plain`, with typed reads and writes beside them. Nothing allocates.
+
 ### Fixed
 
 - A NaN delay time no longer reaches a delay line's buffer index

@@ -1294,7 +1294,7 @@ fn convert_transport(clap: &clap_event_transport) -> Transport {
         loop_beats: (timeline && has(CLAP_TRANSPORT_IS_LOOP_ACTIVE))
             .then(|| (beats(clap.loop_start_beats), beats(clap.loop_end_beats))),
         position_seconds: has(CLAP_TRANSPORT_HAS_SECONDS_TIMELINE)
-            .then(|| clap.song_pos_seconds as f64 / CLAP_SECTIME_FACTOR as f64),
+            .then_some(clap.song_pos_seconds as f64 / CLAP_SECTIME_FACTOR as f64),
         bar_number: timeline.then_some(i64::from(clap.bar_number)),
         tempo_increment: has(CLAP_TRANSPORT_HAS_TEMPO)
             .then_some(clap.tempo_inc)

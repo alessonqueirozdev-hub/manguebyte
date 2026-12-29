@@ -626,7 +626,7 @@ pub(crate) fn transport_event(transport: &Transport, sample_rate: f64) -> clap_e
         .filter(|seconds| seconds.is_finite())
         .or_else(|| {
             let frames = transport.position_samples?;
-            (sample_rate > 0.0).then(|| frames as f64 / sample_rate)
+            (sample_rate > 0.0).then_some(frames as f64 / sample_rate)
         });
     if let Some(seconds) = seconds {
         flags |= CLAP_TRANSPORT_HAS_SECONDS_TIMELINE;
